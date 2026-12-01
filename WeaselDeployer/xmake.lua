@@ -14,11 +14,13 @@ target("WeaselDeployer")
     target:set("targetdir", target_dir)
   end)
   after_build(function(target)
+    local outdir = "$(projectdir)/output"
     if is_arch("x86") then
-      os.cp(path.join(target:targetdir(), "WeaselDeployer.exe"), "$(projectdir)/output/Win32")
-      os.cp(path.join(target:targetdir(), "WeaselDeployer.pdb"), "$(projectdir)/output/Win32")
-    else
-      os.cp(path.join(target:targetdir(), "WeaselDeployer.exe"), "$(projectdir)/output")
-      os.cp(path.join(target:targetdir(), "WeaselDeployer.pdb"), "$(projectdir)/output")
+      outdir = "$(projectdir)/output/Win32"
+    elseif is_arch("arm64") then
+      outdir = "$(projectdir)/output/ARM64"
     end
+    os.mkdir(outdir)
+    os.cp(path.join(target:targetdir(), "WeaselDeployer.exe"), outdir)
+    os.cp(path.join(target:targetdir(), "WeaselDeployer.pdb"), outdir)
   end)
