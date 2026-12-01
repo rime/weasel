@@ -138,7 +138,11 @@ if %build_boost% == 1 (
   cd /d %WEASEL_ROOT%
 )
 if %build_rime% == 1 (
-  call build.bat rime
+  if %build_arm64% == 1 (
+    call build.bat rime arm64
+  ) else (
+    call build.bat rime
+  )
   if errorlevel 1 exit /b 1
   cd /d %WEASEL_ROOT%
 )
@@ -194,10 +198,13 @@ if %build_arm64% == 1 (
   if errorlevel 1 goto error
 )
 if %build_installer% == 1 (
+  set nsis_arm64_option=
+  if %build_arm64% == 1 set nsis_arm64_option=/DBUILD_ARM64
   "%ProgramFiles(x86)%"\NSIS\Bin\makensis.exe ^
   /DWEASEL_VERSION=%WEASEL_VERSION% ^
   /DWEASEL_BUILD=%WEASEL_BUILD% ^
   /DPRODUCT_VERSION=%PRODUCT_VERSION% ^
+  !nsis_arm64_option! ^
   output\install.nsi
   if errorlevel 1 goto error
 )

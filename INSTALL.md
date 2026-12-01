@@ -67,31 +67,23 @@ build.bat boost data opencc
 build.bat weasel
 ```
 
-### Build the ARM64 backend
+### Build with native ARM64 support
 
 Install the Visual Studio 2022 ARM64 C++ toolset, ARM64 ATL and MFC, and the Windows SDK.
-From `BOOST_ROOT`, bootstrap `b2` and build Boost for ARM64:
+Fetch prebuilt `librime` binaries (including ARM64) with `get-rime.ps1 -use dev`, place ARM64 `WinSparkle.lib` in `libarm64\` and `WinSparkle.dll` in `output\ARM64\`, then run:
 
 ```batch
-b2 toolset=msvc-14.3 architecture=arm address-model=64 variant=release threading=multi link=static runtime-link=static define=BOOST_USE_WINAPI_VERSION=0x0A00 --with-serialization --with-thread stage
+build.bat boost arm64
+build.bat arm64 installer
 ```
 
-If `b2` skips targets due to missing `msvc-setup.nup` on an ARM64 host, replace `using msvc` in `project-config.jam`:
-
-```jam
-using msvc : 14.3 : : <setup-arm64>"C:/path/to/VC/Auxiliary/Build/vcvarsarm64.bat" <rewrite-setup-scripts>off ;
-```
-
-Point `RIME_ARM64_ROOT` and `WINSPARKLE_ARM64_ROOT` to ARM64 MSVC builds of librime and WinSparkle, then run:
+Or with xmake:
 
 ```batch
-set PLATFORM_TOOLSET=v143
-set "RIME_ARM64_ROOT=C:\path\to\rime\dist"
-set "WINSPARKLE_ARM64_ROOT=C:\path\to\WinSparkle\ARM64\Release"
-build.bat arm64-backend
+xbuild.bat arm64 installer
 ```
 
-Outputs go to `output\ARM64`. Copy `data` alongside them for a standalone run.
+ARM64 backend binaries go to `output\ARM64\` and are bundled into the installer for native ARM64 Windows.
 
 ### Install and try it live
 

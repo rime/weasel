@@ -82,7 +82,6 @@ set rime_build_variant=release
 set build_weasel=0
 set build_installer=0
 set build_arm64=0
-set build_arm64_backend=0
 
 rem parse the command line options
 :parse_cmdline_options
@@ -106,7 +105,6 @@ rem parse the command line options
   if "%1" == "weasel" set build_weasel=1
   if "%1" == "installer" set build_installer=1
   if "%1" == "arm64" set build_arm64=1
-  if "%1" == "arm64-backend" set build_arm64_backend=1
   if "%1" == "all" (
     set build_boost=1
     set build_data=1
@@ -119,23 +117,6 @@ rem parse the command line options
   shift
   goto parse_cmdline_options
 :end_parsing_cmdline_options
-
-if %build_arm64_backend% == 1 (
-  if not "%build_config%" == "Release" (
-    echo Error: arm64-backend requires a Release build.
-    exit /b 1
-  )
-  if "%build_boost%%build_data%%build_opencc%%build_rime%%build_arm64%%build_installer%" neq "000000" (
-    echo Error: arm64-backend must be built separately from the installer and other architectures.
-    exit /b 1
-  )
-  if not exist "%RIME_ARM64_ROOT%\include\rime_api.h" goto missing_arm64_rime
-  if not exist "%RIME_ARM64_ROOT%\lib\rime.lib" goto missing_arm64_rime
-  if not exist "%RIME_ARM64_ROOT%\lib\rime.dll" goto missing_arm64_rime
-  if not exist "%WINSPARKLE_ARM64_ROOT%\WinSparkle.lib" goto missing_arm64_winsparkle
-  if not exist "%WINSPARKLE_ARM64_ROOT%\WinSparkle.dll" goto missing_arm64_winsparkle
-  goto configure_weasel
-)
 
 if %build_weasel% == 0 (
 if %build_boost% == 0 (
@@ -182,6 +163,11 @@ if %build_rime% == 1 (
   rem build Win32 librime
   set ARCH=Win32
   call :build_librime_platform Win32 %WEASEL_ROOT%\lib %WEASEL_ROOT%\output\Win32
+  if %build_arm64% == 1 (
+    rem build ARM64 librime
+    set ARCH=ARM64
+    call :build_librime_platform ARM64 %WEASEL_ROOT%\libarm64 %WEASEL_ROOT%\output\ARM64
+  )
   rem clean the modified file
   rem git checkout .
   rem git submodule foreach git checkout .
@@ -219,18 +205,6 @@ if errorlevel 1 goto error
 if defined SDKVER set build_sdk_option=/p:WindowsTargetPlatformVersion=%SDKVER%
 if not defined SDKVER set build_sdk_option=
 
-if %build_arm64_backend% == 1 (
-  for %%p in (WeaselServer WeaselDeployer) do (
-    msbuild.exe "%%p\%%p.vcxproj" %build_option% /m /p:Configuration=Release /p:Platform=ARM64 "/p:SolutionDir=%WEASEL_ROOT%/" %build_sdk_option%
-    if errorlevel 1 goto error
-  )
-  copy /Y "%RIME_ARM64_ROOT%\lib\rime.dll" "output\ARM64\" >nul
-  if errorlevel 1 goto error
-  copy /Y "%WINSPARKLE_ARM64_ROOT%\WinSparkle.dll" "output\ARM64\" >nul
-  if errorlevel 1 goto error
-  goto end
-)
-
 del msbuild*.log
 
 if %build_arm64% == 1 (
@@ -256,11 +230,14 @@ if %build_arm64% == 1 (
   if errorlevel 1 goto error
 )
 
+set nsis_arm64_option=
+if %build_arm64% == 1 set nsis_arm64_option=/DBUILD_ARM64
 if %build_installer% == 1 (
   "%ProgramFiles(x86)%"\NSIS\Bin\makensis.exe ^
   /DWEASEL_VERSION=%WEASEL_VERSION% ^
   /DWEASEL_BUILD=%WEASEL_BUILD% ^
   /DPRODUCT_VERSION=%PRODUCT_VERSION% ^
+  %nsis_arm64_option% ^
   output\install.nsi
   if errorlevel 1 goto error
 )
@@ -393,23 +370,16 @@ rem %3 : target_path of rime.dll, base %WEASEL_ROOT% or abs path
   cd %WEASEL_ROOT%\librime
   call :stash_build %1 push
 
+  if not exist %2 mkdir %2
+  if not exist %3 mkdir %3
   copy /Y %WEASEL_ROOT%\librime\dist_%1\include\rime_*.h %WEASEL_ROOT%\include\
   if errorlevel 1 goto error
   copy /Y %WEASEL_ROOT%\librime\dist_%1\lib\rime.lib %2\
   if errorlevel 1 goto error
   copy /Y %WEASEL_ROOT%\librime\dist_%1\lib\rime.dll %3\
   if errorlevel 1 goto error
-
   exit /b
 rem ---------------------------------------------------------------------------
-
-:missing_arm64_rime
-echo Error: Set RIME_ARM64_ROOT to the dist directory of an ARM64 MSVC librime build.
-exit /b 1
-
-:missing_arm64_winsparkle
-echo Error: Set WINSPARKLE_ARM64_ROOT to the directory containing the ARM64 WinSparkle DLL and import library.
-exit /b 1
 
 :error
 
