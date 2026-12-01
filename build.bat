@@ -82,6 +82,7 @@ set rime_build_variant=release
 set build_weasel=0
 set build_installer=0
 set build_arm64=0
+set build_arm64_backend=0
 
 rem parse the command line options
 :parse_cmdline_options
@@ -105,6 +106,7 @@ rem parse the command line options
   if "%1" == "weasel" set build_weasel=1
   if "%1" == "installer" set build_installer=1
   if "%1" == "arm64" set build_arm64=1
+  if "%1" == "arm64-backend" set build_arm64_backend=1
   if "%1" == "all" (
     set build_boost=1
     set build_data=1
@@ -117,6 +119,23 @@ rem parse the command line options
   shift
   goto parse_cmdline_options
 :end_parsing_cmdline_options
+
+if %build_arm64_backend% == 1 (
+  if not "%build_config%" == "Release" (
+    echo Error: arm64-backend requires a Release build.
+    exit /b 1
+  )
+  if "%build_boost%%build_data%%build_opencc%%build_rime%%build_arm64%%build_installer%" neq "000000" (
+    echo Error: arm64-backend must be built separately from the installer and other architectures.
+    exit /b 1
+  )
+  if not exist "%RIME_ARM64_ROOT%\include\rime_api.h" goto missing_arm64_rime
+  if not exist "%RIME_ARM64_ROOT%\lib\rime.lib" goto missing_arm64_rime
+  if not exist "%RIME_ARM64_ROOT%\lib\rime.dll" goto missing_arm64_rime
+  if not exist "%WINSPARKLE_ARM64_ROOT%\WinSparkle.lib" goto missing_arm64_winsparkle
+  if not exist "%WINSPARKLE_ARM64_ROOT%\WinSparkle.dll" goto missing_arm64_winsparkle
+  goto configure_weasel
+)
 
 if %build_weasel% == 0 (
 if %build_boost% == 0 (
@@ -182,6 +201,8 @@ if %build_opencc% == 1 call :build_opencc_data
 
 if %build_weasel% == 0 goto end
 
+:configure_weasel
+
 cd /d %WEASEL_ROOT%
 
 set WEASEL_PROJECT_PROPERTIES=BOOST_ROOT^
@@ -193,11 +214,24 @@ set WEASEL_PROJECT_PROPERTIES=BOOST_ROOT^
   FILE_VERSION
 
 cscript.exe render.js weasel.props %WEASEL_PROJECT_PROPERTIES%
-
-del msbuild*.log
+if errorlevel 1 goto error
 
 if defined SDKVER set build_sdk_option=/p:WindowsTargetPlatformVersion=%SDKVER%
 if not defined SDKVER set build_sdk_option=
+
+if %build_arm64_backend% == 1 (
+  for %%p in (WeaselServer WeaselDeployer) do (
+    msbuild.exe "%%p\%%p.vcxproj" %build_option% /m /p:Configuration=Release /p:Platform=ARM64 "/p:SolutionDir=%WEASEL_ROOT%/" %build_sdk_option%
+    if errorlevel 1 goto error
+  )
+  copy /Y "%RIME_ARM64_ROOT%\lib\rime.dll" "output\ARM64\" >nul
+  if errorlevel 1 goto error
+  copy /Y "%WINSPARKLE_ARM64_ROOT%\WinSparkle.dll" "output\ARM64\" >nul
+  if errorlevel 1 goto error
+  goto end
+)
+
+del msbuild*.log
 
 if %build_arm64% == 1 (
 
@@ -368,6 +402,14 @@ rem %3 : target_path of rime.dll, base %WEASEL_ROOT% or abs path
 
   exit /b
 rem ---------------------------------------------------------------------------
+
+:missing_arm64_rime
+echo Error: Set RIME_ARM64_ROOT to the dist directory of an ARM64 MSVC librime build.
+exit /b 1
+
+:missing_arm64_winsparkle
+echo Error: Set WINSPARKLE_ARM64_ROOT to the directory containing the ARM64 WinSparkle DLL and import library.
+exit /b 1
 
 :error
 

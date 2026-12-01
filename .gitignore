@@ -4,6 +4,7 @@
 build
 msbuild
 compile_commands.json
+/output/ARM64/
 /output/Win32/*.exe
 /output/Win32/rime.dll
 /output/Win32/*.pdb
