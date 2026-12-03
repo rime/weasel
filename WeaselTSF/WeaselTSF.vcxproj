@@ -459,6 +459,7 @@
     <ClCompile Include="EditSession.cpp" />
     <ClCompile Include="EnumDisplayAttributeInfo.cpp" />
     <ClCompile Include="Globals.cpp" />
+    <ClCompile Include="InputScope.cpp" />
     <ClCompile Include="KeyEvent.cpp" />
     <ClCompile Include="KeyEventSink.cpp" />
     <ClCompile Include="LanguageBar.cpp" />

@@ -138,6 +138,12 @@ void ClientImpl::FocusOut() {
   _SendMessage(WEASEL_IPC_FOCUS_OUT, 0, session_id);
 }
 
+void ClientImpl::SetInputPrivacy(DWORD privacy) {
+  if (!_Active())
+    return;
+  _SendMessage(WEASEL_IPC_SET_INPUT_PRIVACY, privacy, session_id);
+}
+
 void ClientImpl::TrayCommand(UINT menuId) {
   _SendMessage(WEASEL_IPC_TRAY_COMMAND, menuId, session_id);
 }
@@ -254,6 +260,10 @@ void Client::FocusIn() {
 
 void Client::FocusOut() {
   m_pImpl->FocusOut();
+}
+
+void Client::SetInputPrivacy(DWORD privacy) {
+  m_pImpl->SetInputPrivacy(privacy);
 }
 
 void Client::StartSession() {
