@@ -124,6 +124,12 @@ struct D2D {
                        const int comment_font_point);
   bool OnResize(UINT width, UINT height);
   void SetBrushColor(uint32_t color);
+  HRESULT CreateTextLayout(const wstring& text,
+                           size_t length,
+                           const PtTextFormat& format,
+                           float width,
+                           float height,
+                           ComPtr<IDWriteTextLayout>& layout);
   void GetTextSize(const wstring& text,
                    size_t nCount,
                    PtTextFormat& pTextFormat,

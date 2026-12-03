@@ -794,6 +794,29 @@ void D2D::ParseFontFace(const std::wstring& fontFaceStr,
     fontStretch = DWRITE_FONT_STRETCH_NORMAL;
 }
 
+HRESULT D2D::CreateTextLayout(const wstring& text,
+                              size_t length,
+                              const PtTextFormat& format,
+                              float width,
+                              float height,
+                              ComPtr<IDWriteTextLayout>& layout) {
+  HRESULT hr = m_pWriteFactory->CreateTextLayout(
+      text.c_str(), static_cast<UINT32>(length), format.Get(), width, height,
+      layout.ReleaseAndGetAddressOf());
+  if (FAILED(hr) || (m_style.linespacing && m_style.baseline) ||
+      (m_style.layout_type != UIStyle::LAYOUT_HORIZONTAL &&
+       m_style.layout_type != UIStyle::LAYOUT_HORIZONTAL_FULLSCREEN))
+    return hr;
+
+  // Keep the stable baseline for single lines. Wrapped and explicit lines
+  // need the metrics of their actual font runs, including fallback fonts.
+  DWRITE_TEXT_METRICS metrics;
+  hr = layout->GetMetrics(&metrics);
+  if (FAILED(hr) || metrics.lineCount <= 1)
+    return hr;
+  return layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_DEFAULT, 0, 0);
+}
+
 void D2D::GetTextSize(const wstring& text,
                       size_t nCount,
                       PtTextFormat& pTextFormat,
@@ -820,9 +843,8 @@ void D2D::GetTextSize(const wstring& text,
         DWRITE_READING_DIRECTION_TOP_TO_BOTTOM));
     HR(pTextLayout->SetFlowDirection(flow));
   } else
-    HR(m_pWriteFactory->CreateTextLayout(
-        text.c_str(), (int)nCount, pTextFormat.Get(), (float)m_style.max_width,
-        0, pTextLayout.ReleaseAndGetAddressOf()));
+    HR(CreateTextLayout(text, nCount, pTextFormat, (float)m_style.max_width, 0,
+                        pTextLayout));
 
   DWRITE_TEXT_METRICS textMetrics;
   HR(pTextLayout->GetMetrics(&textMetrics));
@@ -845,9 +867,8 @@ void D2D::GetTextSize(const wstring& text,
     auto max_width = m_style.max_width == 0
                          ? textMetrics.widthIncludingTrailingWhitespace
                          : m_style.max_width;
-    HR(m_pWriteFactory->CreateTextLayout(
-        text.c_str(), (int)nCount, pTextFormat.Get(), max_width,
-        textMetrics.height, pTextLayout.ReleaseAndGetAddressOf()));
+    HR(pTextLayout->SetMaxWidth(max_width));
+    HR(pTextLayout->SetMaxHeight(textMetrics.height));
   }
 
   DWRITE_OVERHANG_METRICS overhangMetrics;
