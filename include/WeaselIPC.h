@@ -32,6 +32,7 @@ enum WEASEL_IPC_COMMAND {
   WEASEL_IPC_SELECT_CANDIDATE_ON_CURRENT_PAGE,
   WEASEL_IPC_HIGHLIGHT_CANDIDATE_ON_CURRENT_PAGE,
   WEASEL_IPC_CHANGE_PAGE,
+  WEASEL_IPC_SET_INPUT_PRIVACY,
   WEASEL_IPC_LAST_COMMAND
 };
 
@@ -40,6 +41,12 @@ enum WEASEL_IPC_COMMAND {
 #define WM_WEASEL_SERVICE_NOTIFY (WEASEL_IPC_LAST_COMMAND + 200)
 
 namespace weasel {
+// What the focused input field asks of the IME, as read from its InputScope.
+enum InputPrivacy {
+  INPUT_PRIVACY_PRIVATE = 1,   // IS_PRIVATE, e.g. private browsing windows
+  INPUT_PRIVACY_PASSWORD = 2,  // IS_PASSWORD
+};
+
 struct PipeMessage {
   WEASEL_IPC_COMMAND Msg;
   DWORD wParam;
@@ -80,6 +87,7 @@ struct RequestHandler {
   }
   virtual void FocusIn(DWORD param, DWORD session_id) {}
   virtual void FocusOut(DWORD param, DWORD session_id) {}
+  virtual void SetInputPrivacy(DWORD privacy, DWORD session_id) {}
   virtual void UpdateInputPosition(RECT const& rc, DWORD session_id) {}
   virtual void StartMaintenance() {}
   virtual void EndMaintenance() {}
@@ -142,6 +150,8 @@ class Client {
   void FocusIn();
   // 输入窗口失去焦点
   void FocusOut();
+  // 告知当前输入框的隐私要求（InputPrivacy 位组合）
+  void SetInputPrivacy(DWORD privacy);
   // 托盤菜單
   void TrayCommand(UINT menuId);
   // 读取server返回的数据
