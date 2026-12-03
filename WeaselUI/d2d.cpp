@@ -808,6 +808,17 @@ HRESULT D2D::CreateTextLayout(const wstring& text,
        m_style.layout_type != UIStyle::LAYOUT_HORIZONTAL_FULLSCREEN))
     return hr;
 
+  // A short no-wrap string without break controls keeps the format's baseline.
+  // Bound the scan to the UTF-16 text actually being laid out.
+  constexpr size_t kMaxSingleLineScan = 64;
+  if (length <= kMaxSingleLineScan && length <= text.size() &&
+      format->GetWordWrapping() == DWRITE_WORD_WRAPPING_NO_WRAP &&
+      std::none_of(text.begin(), text.begin() + length, [](wchar_t ch) {
+        return ch < 0x20 || (ch >= 0x7f && ch <= 0x9f) || ch == 0x2028 ||
+               ch == 0x2029;
+      }))
+    return hr;
+
   // Keep the stable baseline for single lines. Wrapped and explicit lines
   // need the metrics of their actual font runs, including fallback fonts.
   DWRITE_TEXT_METRICS metrics;
