@@ -24,51 +24,14 @@ UINT GetDpiForWindowCompat(HWND hwnd) {
   return pGetDpiForWindow ? pGetDpiForWindow(hwnd) : 0;
 }
 
-// Use font-wide metrics rather than the current candidate's glyph bounds.
-// A missing font or unavailable metrics leave automatic spacing disabled.
-void GetStableLineMetrics(IDWriteFactory2* factory,
-                          const std::vector<std::wstring>& fonts,
-                          IDWriteTextFormat1* format,
-                          float& height,
-                          float& baseline) {
-  ComPtr<IDWriteFontCollection> collection;
-  if (FAILED(factory->GetSystemFontCollection(&collection)))
-    return;
-  for (const auto& entry : fonts) {
-    auto family_name = entry.substr(0, entry.find(L':'));
-    const auto first = family_name.find_first_not_of(L" \t");
-    if (first == std::wstring::npos)
-      continue;
-    family_name = family_name.substr(
-        first, family_name.find_last_not_of(L" \t") - first + 1);
-    UINT32 index = 0;
-    BOOL exists = FALSE;
-    if (FAILED(
-            collection->FindFamilyName(family_name.c_str(), &index, &exists)) ||
-        !exists)
-      continue;
-    ComPtr<IDWriteFontFamily> family;
-    ComPtr<IDWriteFont> font;
-    ComPtr<IDWriteFont1> font1;
-    if (FAILED(collection->GetFontFamily(index, &family)) ||
-        FAILED(family->GetFirstMatchingFont(format->GetFontWeight(),
-                                            format->GetFontStretch(),
-                                            format->GetFontStyle(), &font)) ||
-        FAILED(font.As(&font1)))
-      continue;
-    DWRITE_FONT_METRICS1 metrics = {};
-    font1->GetMetrics(&metrics);
-    if (!metrics.designUnitsPerEm || !metrics.ascent)
-      continue;
-    const float scale = format->GetFontSize() / metrics.designUnitsPerEm;
-    const int descent = MAX(static_cast<int>(metrics.descent),
-                            -static_cast<int>(metrics.glyphBoxBottom));
-    baseline = std::ceil(metrics.ascent * scale);
-    height = baseline +
-             std::ceil((descent + MAX(0, static_cast<int>(metrics.lineGap))) *
-                       scale);
-    return;
-  }
+// A candidate line box belongs to the text style. It must not depend on the
+// first installed font, the candidate's glyphs, or DirectWrite's fallback.
+// 1.2 is the default leading. 0.8 is the baseline ratio suggested by the
+// SetLineSpacing documentation. Both scale from the configured font size.
+TextLineMetrics GetAutomaticLineMetrics(float fontSize) {
+  const int height = static_cast<int>(std::ceil(fontSize * 1.2f));
+  const int baseline = static_cast<int>(std::floor(height * 0.8f + 0.5f));
+  return {height, baseline};
 }
 }  // namespace
 
@@ -468,6 +431,18 @@ static std::wstring MatchWordsOutLowerCaseTrim1st(
   return res;
 }
 
+TextLineMetrics D2D::GetLineMetrics(const PtTextFormat& pTextFormat) const {
+  if (!pTextFormat)
+    return {0, 0};
+
+  const float fontSize = pTextFormat->GetFontSize();
+  if (m_style.linespacing && m_style.baseline) {
+    return {
+        static_cast<int>(std::lround(fontSize * m_style.linespacing / 100.0f)),
+        static_cast<int>(std::lround(fontSize * m_style.baseline / 100.0f))};
+  }
+  return GetAutomaticLineMetrics(fontSize);
+}
 PtTextFormat D2D::GetOrCreateTextFormat(const std::wstring& face,
                                         int point,
                                         DWRITE_WORD_WRAPPING wrap) {
@@ -485,16 +460,12 @@ PtTextFormat D2D::GetOrCreateTextFormat(const std::wstring& face,
       face + L"|" + std::to_wstring(point) + L"|" + std::to_wstring((int)wrap);
 
   PtTextFormat pFormat;
-  float auto_line_height = 0;
-  float auto_baseline = 0;
   {
     std::lock_guard<std::mutex> lk(cacheMutex);
     auto it = textFormatCache.find(key);
     if (it != textFormatCache.end()) {
       it->second.last_used = ++textFormatCacheClock;
       pFormat = it->second.format;
-      auto_line_height = it->second.line_height;
-      auto_baseline = it->second.baseline;
     }
   }
 
@@ -522,8 +493,6 @@ PtTextFormat D2D::GetOrCreateTextFormat(const std::wstring& face,
     fontFaceStrVector[0] =
         std::regex_replace(fontFaceStrVector[0], styleorweight, L"");
     SetFontFallback(pFormat, fontFaceStrVector);
-    GetStableLineMetrics(m_pWriteFactory.Get(), fontFaceStrVector,
-                         pFormat.Get(), auto_line_height, auto_baseline);
 
     {
       std::lock_guard<std::mutex> lk(cacheMutex);
@@ -535,8 +504,7 @@ PtTextFormat D2D::GetOrCreateTextFormat(const std::wstring& face,
             });
         textFormatCache.erase(oldest);
       }
-      textFormatCache[key] = {pFormat, ++textFormatCacheClock, auto_line_height,
-                              auto_baseline};
+      textFormatCache[key] = {pFormat, ++textFormatCacheClock};
     }
   }
 
@@ -564,11 +532,12 @@ PtTextFormat D2D::GetOrCreateTextFormat(const std::wstring& face,
   if (m_style.linespacing && m_style.baseline) {
     pFormat->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM,
                             point * linespacing, point * baseline);
-  } else if ((m_style.layout_type == UIStyle::LAYOUT_HORIZONTAL ||
-              m_style.layout_type == UIStyle::LAYOUT_HORIZONTAL_FULLSCREEN) &&
-             auto_line_height > 0) {
+  } else if (m_style.layout_type == UIStyle::LAYOUT_HORIZONTAL ||
+             m_style.layout_type == UIStyle::LAYOUT_HORIZONTAL_FULLSCREEN) {
+    const auto metrics = GetLineMetrics(pFormat);
     pFormat->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM,
-                            auto_line_height, auto_baseline);
+                            static_cast<float>(metrics.height),
+                            static_cast<float>(metrics.baseline));
   } else {
     pFormat->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_DEFAULT, 0, 0);
   }
@@ -800,39 +769,24 @@ HRESULT D2D::CreateTextLayout(const wstring& text,
                               float width,
                               float height,
                               ComPtr<IDWriteTextLayout>& layout) {
-  HRESULT hr = m_pWriteFactory->CreateTextLayout(
+  // The format already owns the style's line spacing. Do not replace it after
+  // seeing the text: the number of lines or particular characters must not
+  // change the typographic rhythm.
+  return m_pWriteFactory->CreateTextLayout(
       text.c_str(), static_cast<UINT32>(length), format.Get(), width, height,
       layout.ReleaseAndGetAddressOf());
-  if (FAILED(hr) || (m_style.linespacing && m_style.baseline) ||
-      (m_style.layout_type != UIStyle::LAYOUT_HORIZONTAL &&
-       m_style.layout_type != UIStyle::LAYOUT_HORIZONTAL_FULLSCREEN))
-    return hr;
-
-  // A short no-wrap string without break controls keeps the format's baseline.
-  // Bound the scan to the UTF-16 text actually being laid out.
-  constexpr size_t kMaxSingleLineScan = 64;
-  if (length <= kMaxSingleLineScan && length <= text.size() &&
-      format->GetWordWrapping() == DWRITE_WORD_WRAPPING_NO_WRAP &&
-      std::none_of(text.begin(), text.begin() + length, [](wchar_t ch) {
-        return ch < 0x20 || (ch >= 0x7f && ch <= 0x9f) || ch == 0x2028 ||
-               ch == 0x2029;
-      }))
-    return hr;
-
-  // Keep the stable baseline for single lines. Wrapped and explicit lines
-  // need the metrics of their actual font runs, including fallback fonts.
-  DWRITE_TEXT_METRICS metrics;
-  hr = layout->GetMetrics(&metrics);
-  if (FAILED(hr) || metrics.lineCount <= 1)
-    return hr;
-  return layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_DEFAULT, 0, 0);
 }
-
 void D2D::GetTextSize(const wstring& text,
                       size_t nCount,
                       PtTextFormat& pTextFormat,
                       LPSIZE lpSize) {
   D2D1_SIZE_F sz;
+
+  if (m_style.layout_type == UIStyle::LAYOUT_HORIZONTAL ||
+      m_style.layout_type == UIStyle::LAYOUT_HORIZONTAL_FULLSCREEN) {
+    GetStableTextSize(text, nCount, pTextFormat, lpSize);
+    return;
+  }
 
   if (!pTextFormat) {
     lpSize->cx = 0;
@@ -894,6 +848,30 @@ void D2D::GetTextSize(const wstring& text,
     if (overhangMetrics.bottom > 0)
       lpSize->cy += (LONG)(overhangMetrics.bottom + 1);
   }
+}
+
+void D2D::GetStableTextSize(const wstring& text,
+                            size_t nCount,
+                            PtTextFormat& pTextFormat,
+                            LPSIZE lpSize) {
+  if (!lpSize)
+    return;
+  lpSize->cx = 0;
+  lpSize->cy = 0;
+  if (!pTextFormat || !m_pWriteFactory)
+    return;
+
+  ComPtr<IDWriteTextLayout> pTextLayout;
+  HR(m_pWriteFactory->CreateTextLayout(
+      text.c_str(), static_cast<UINT32>(nCount), pTextFormat.Get(),
+      static_cast<float>(m_style.max_width), 0.0f,
+      pTextLayout.ReleaseAndGetAddressOf()));
+
+  DWRITE_TEXT_METRICS textMetrics{};
+  HR(pTextLayout->GetMetrics(&textMetrics));
+  lpSize->cx = static_cast<LONG>(
+      std::ceil(textMetrics.widthIncludingTrailingWhitespace));
+  lpSize->cy = static_cast<LONG>(std::ceil(textMetrics.height));
 }
 
 // Helper function to convert IWICBitmap to a format compatible with Direct2D

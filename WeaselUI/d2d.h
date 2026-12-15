@@ -95,6 +95,11 @@ struct IsToRoundStruct {
         Hemispherical(false) {}
 };
 
+struct TextLineMetrics {
+  int height;
+  int baseline;
+};
+
 struct D2D {
   // Construct without window; call AttachWindow when HWND is ready.
   D2D(UIStyle& style);
@@ -134,6 +139,13 @@ struct D2D {
                    size_t nCount,
                    PtTextFormat& pTextFormat,
                    LPSIZE lpSize);
+  // Horizontal candidate text uses the style's line box. Ink overhang is
+  // deliberately not included in this result.
+  void GetStableTextSize(const wstring& text,
+                         size_t nCount,
+                         PtTextFormat& pTextFormat,
+                         LPSIZE lpSize);
+  TextLineMetrics GetLineMetrics(const PtTextFormat& pTextFormat) const;
   void SetFontFallback(PtTextFormat textFormat,
                        const std::vector<std::wstring>& fontVector);
   void ParseFontFace(const std::wstring& fontFaceStr,
@@ -179,8 +191,6 @@ struct D2D {
   struct CachedTextFormat {
     PtTextFormat format;
     uint64_t last_used;
-    float line_height;
-    float baseline;
   };
 
   static constexpr size_t kMaxTextFormatCacheEntries = 32;
