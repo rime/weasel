@@ -159,10 +159,10 @@ class CGetTextExtentEditSession : public CEditSession {
 STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
   com_ptr<ITfInsertAtSelection> pInsertAtSelection;
   com_ptr<ITfRange> pRangeComposition;
-  ITfRange* pRange;
+  com_ptr<ITfRange> pRange;
   RECT rc;
   BOOL fClipped;
-  TF_SELECTION selection;
+  TF_SELECTION selection{};
   ULONG nSelection;
 
   if (FAILED(_pContext->QueryInterface(IID_ITfInsertAtSelection,
@@ -171,6 +171,9 @@ STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
   if (FAILED(_pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &selection,
                                      &nSelection)))
     return E_FAIL;
+
+  com_ptr<ITfRange> selectionRange;
+  selectionRange.Attach(selection.range);
 
   if (_pComposition != nullptr && _pComposition->GetRange(&pRange) == S_OK) {
     pRange->Collapse(ec, TF_ANCHOR_START);
