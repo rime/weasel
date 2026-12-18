@@ -1,3 +1,172 @@
+<a name="0.18.0"></a>
+## [0.18.0](https://github.com/rime/weasel/compare/0.17.4...0.18.0)(2026-12-18)
+
+### 主要更新
+
+#### 升级与兼容性
+
+* 移除旧版 WeaselIME（`.ime`）组件，统一使用 Windows 文本服务框架（TSF）。升级时自动迁移旧版小狼毫输入法条目。
+* 安装和升级时保留已有的 Windows 语言及输入法设置，避免升级后系统额外添加默认输入法。
+* 默认配置不再为 Firefox 单独启用 `inline_preedit`。如需继续在 Firefox 输入框内显示编码，可在 `app_options` 中为 `firefox.exe` 设置 `inline_preedit: true`。
+
+#### 外观与字体设置
+
+* 新增字体设置窗口，可分别设置候选文字、序号和注释的字体与字号，并预览效果。
+* 外观设置改用动态预览，支持逐项修改配色方案中的颜色并查看效果。
+* 安装程序和部署工具的对话框支持随显示器缩放比例调整，修复跨屏移动时字号异常和界面重复缩放的问题。
+
+#### 安装选项与命令行
+
+* 安装时新增香港繁体、澳门繁体和新加坡简体中文选项，并记住所选项。使用 `WeaselSetup.exe` 安装时可分别指定 `/hk`、`/mc`、`/sg`。
+* `WeaselDeployer.exe /dict` 新增 `list`、`backup`、`restore`、`export`、`import` 子命令，可在命令行列出、备份、恢复、导出和导入用户词典。
+* 修复选择自定义用户目录后无法编辑或浏览路径的问题，以及 ARM32 平台的卸载问题。
+
+#### 候选窗口与状态提示
+
+* 使用 DirectComposition 重写候选窗口渲染，修复高分辨率屏幕上的缩放异常、颜色显示错误和图形设备重置时可能发生的崩溃。
+* 修复候选窗口未及时跟随光标、纵向布局下位置不稳定，以及候选列表为空或全屏模式下仅显示图标时窗口尺寸异常的问题。
+* 修复鼠标静止时，候选窗口弹出后误触发悬停选词的问题。
+* 修复设置负边距时状态提示显示异常、`show_notifications` 设置未正确生效的问题。
+
+#### 输入与应用兼容性
+
+* 修复关闭行内预编辑后，部分应用在没有占位文本时无法正常自动上屏的问题。
+* 修复部分应用未及时收到候选列表更新，以及应用结束输入后候选界面仍然显示的问题。
+* 支持使用系统默认文件管理器打开目录，修复部分路径无法从菜单打开的问题。
+* 修复检查更新时意外打开默认浏览器显示发行说明的问题。
+
+#### 性能与稳定性
+
+* 按消息实际大小传输数据，减少重复读取候选列表、复制输入状态、调整窗口大小和转换图标的开销。
+* 修复托盘图标刷新阻塞输入、服务重复启动、通信断开后重连失败及维护任务导致服务卡住的问题。
+* 修复结束输入、计算候选布局或处理过多候选项时可能发生的崩溃，减少 Rime 会话和图形资源泄漏。
+
+#### 开发与测试
+
+* 支持通过注册表设置诊断日志级别，补充服务启动日志，并向 Rime 提供完整的小狼毫版本号。
+* 新增安装和升级时的 Windows 语言设置测试，更新持续集成流程，适配新版 librime 发布包命名规则。
+
+#### Code Refactor
+refactor(WeaselDeployer): support dict management in command lines (#1955) ([fxliang](https://github.com/rime/weasel/commit/2c587279e4f341a447bebefd94d6519847d2cced))
+refactor: Emit diagnostics with OutputDebugString for macro LOG and DLOG ([fxliang](https://github.com/rime/weasel/commit/cb894f36cd73d40c45ddc61cce81e59aa33d22d2))
+refactor(WeaselDeployer): FontSettingDialog with dpi changed ([fxliang](https://github.com/rime/weasel/commit/cc2b286fc03f0ea44a16da3e1ecf81817878fabf))
+refactor(ui): reimplement WeaselUI using DirectComposition, Merge pull request #1927 from fxliang/pr/ui-directcomposition ([fxliang](https://github.com/rime/weasel/commit/3a51afe2ff3f93123ba46b4a388fb74c043396af))
+refactor(ui): reimprement ui by directcomposition ([fxliang](https://github.com/rime/weasel/commit/dd3aea3b3c67c7c737e4e87f88f3ca42d06f1090))
+refactor(WeaselSetup): add params for command line to install profile ([fxliang](https://github.com/rime/weasel/commit/ee0767acc1a2edd33f78b685d1c317343e8fefd2))
+refactor(WeaselSetup): customizable installing profile ([fxliang](https://github.com/rime/weasel/commit/1468b88a1ffe66ec2e496d53c65f6f6770cc977a))
+refactor(RimeWithWeasel): remove useless code for ime ([fxliang](https://github.com/rime/weasel/commit/74eb272d436f850c4bfbf7ad20a364741bbd59d2))
+refactor: drop WeaselIME (#1775) ([fxliang](https://github.com/rime/weasel/commit/d636e0ad1c08623386eb4d8cd0ddad4a16042694))
+refactor(RimeWithWeasel): _RimeParseStringOptWithFallback with std::array to enhance performance, with constexpr reference input ([fxliang](https://github.com/rime/weasel/commit/b2b4a386bbd04ea450fbb2d043e8eb0850b51ef6))
+refactor(RimeWithWeasel): use static global rime_api ([fxliang](https://github.com/rime/weasel/commit/c4c2aaf7e7c6f56e1a9cab7d7d20f17c052fd7a3))
+refactor(RimeWithWeasel): less memory copy by reference for some funcs ([fxliang](https://github.com/rime/weasel/commit/31e741cb282dfdf86464aaa1697de16cf411543b))
+refactor(RimeWithWeasel): improve readability and _RimeGetColor performance ([fxliang](https://github.com/rime/weasel/commit/fb2998edb141930303139edf049ce97800abce87))
+refactor(RimeWithWeasel): Reduce redundant _GetCandidateInfo() calls by computing candidates once per context. (#1750) ([MokapSing](https://github.com/rime/weasel/commit/2d2fdd915143110131a62be75502efcecf4fe55b))
+
+#### Features
+feat(ui): apply DPI-aware dialog base to Deployer ([fxliang](https://github.com/rime/weasel/commit/87a2d742400fbb787e6827aa4425d83dfdb48bb2))
+feat(ui): apply DPI-aware dialog base to Setup ([fxliang](https://github.com/rime/weasel/commit/530e9e8e42585cdb5a89d1d96b74e2c433d6926b))
+feat: improve UI style settings preview ([fxliang](https://github.com/rime/weasel/commit/a67f2289aae88ea751012c2e04ecf0e9460e5e22))
+feat(WeaselDeployer): Font Setting Dialog ([fxliang](https://github.com/rime/weasel/commit/bc9aaeeea405f696111a34e9445b9f9231989950))
+feat(ui): add DPI-aware dialog base ([fxliang](https://github.com/rime/weasel/commit/89c882a56d3d512514303d5aea2ed9ce455eaee9))
+
+#### Chores
+chore: remove legacy style preview images ([fxliang](https://github.com/rime/weasel/commit/6f9e0124bd8ad5b7e2af36280f6c5be8220301c6))
+chore: fix warnings for x64 compilation ([fxliang](https://github.com/rime/weasel/commit/f84af93d1c5fa5b45cf8f23f89228d2f5cd00db9))
+
+#### Builds
+build(xmake): disable full path for __FILE__ macro ([fxliang](https://github.com/rime/weasel/commit/d13f74ecb33b304daf10932f5bf985c97e9bb149))
+build: WeaselServer link with libs not dependent objs ([fxliang](https://github.com/rime/weasel/commit/a10c058f4fef96fa370b5c65fb13ffe815ca6106))
+build: version info define for rc files only ([fxliang](https://github.com/rime/weasel/commit/e573a0a903f0370c59acc0a704347a9f9af24005))
+build: handle xmake runtime warnings ([fxliang](https://github.com/rime/weasel/commit/6164dbfdc0cc20b2886ad8d0f020ca8c990c441c))
+build(xmake): remove .xmake-cache (#1762) ([caramel1205zh](https://github.com/rime/weasel/commit/ce2933343c68a8ffcd6bf9396b1b9199cb81c159))
+
+#### Continuous Integration
+ci: remove redundant fetch tags step ([fxliang](https://github.com/rime/weasel/commit/d324fb2c78ecdef1850484eb76f5261ffb5295d6))
+ci: merge ci ymls ([fxliang](https://github.com/rime/weasel/commit/7da19f23453ae8797373719480275bf8c0dc4338))
+ci: change runner back to 2022 ([fxliang](https://github.com/rime/weasel/commit/8b88df2c8db6ffa69e9026310e613a3ddff851a0))
+ci: fix ci actions caused by runner updating (#1645) ([fxliang](https://github.com/rime/weasel/commit/35cd09c469e313a446a1a80cfe5531d71f3b9652))
+ci: incomplete edit ([fxliang](https://github.com/rime/weasel/commit/7bd62cd68e10224c98c1ef0d029bc3e6759b369d))
+ci: update runner windows-2019 to windows-latest ([fxliang](https://github.com/rime/weasel/commit/4e264d953d89445d663adc3c6bbc5d288590ce9f))
+
+#### Code Style
+style: normalize PR file line endings ([fxliang](https://github.com/rime/weasel/commit/5c0d340e6cee4e1a2c4ceb92525e4b15789d9a31))
+style: format UI refactor sources ([fxliang](https://github.com/rime/weasel/commit/864445b6e60402027d98e5cac036b01b10b0627b))
+
+#### Bug Fixes
+fix(ci): update actions to Node.js 24 compatible versions ([fxliang](https://github.com/rime/weasel/commit/fc26b97b35d44a3bc425119378e4297b37a280ed))
+fix(ci): fix get-rime.ps1 break issue caused by naming changes of librime released artifacts ([fxliang](https://github.com/rime/weasel/commit/78ca35b4d2bacd8066ac4379b8ba5b2182b5ada7))
+fix: defer graphics teardown under loader lock and guard resize reentry ([fxliang](https://github.com/rime/weasel/commit/1c671887719e3defcf94915eba7bd8a428ff0947))
+fix: prevent invalid sizes in empty candidate layouts ([fxliang](https://github.com/rime/weasel/commit/d806ebe7ef599bc190285252e9c6a951a85b2c0c))
+fix: migrate legacy Weasel input methods while preserving shared profiles ([cary-rowen](https://github.com/rime/weasel/commit/c3c87277d5397992f058b38231211eede73c5cc3))
+fix: preserve Windows language settings during setup ([cary-rowen](https://github.com/rime/weasel/commit/86969156786ea249431daaaf537308222cee421f))
+fix(WeaselTSF): end candidate UI after host termination ([cary-rowen](https://github.com/rime/weasel/commit/b15084d4ac5cff04afa33391df2d692e88f29e1e))
+fix(WeaselServer): avoid rime session leak ([fxliang](https://github.com/rime/weasel/commit/4aea1978a351e2ce41af20c8fb88a01ce9802de8))
+fix(WeaselUI): invalidate cached candidate window size ([fxliang](https://github.com/rime/weasel/commit/aeadcf801c4beea63d3f73aa05cf11deef311980))
+fix(version): expose full product version to Rime ([fxliang](https://github.com/rime/weasel/commit/1fe584ca0034f074cd191d1ba20ff6c88c71e871))
+fix(WeaselTSF): update caret position before UI refresh ([fxliang](https://github.com/rime/weasel/commit/cecb9e8499541baac0c04a0d716cfb8fc5c40d36))
+fix(IPC): pipe might become invalid after _Reconnect() ([fxliang](https://github.com/rime/weasel/commit/c9938e7747c4022aea45098539836070c0f8e626))
+fix(WeaselTSF): notify UIElement updates in all display modes ([cary-rowen](https://github.com/rime/weasel/commit/9e3047c880ce62a71d239d669a03310b6da9aa38))
+fix(font): initialize font settings defaults ([fxliang](https://github.com/rime/weasel/commit/8cb975425e859e5845d401109868560f98457381))
+fix(font): handle invalid preview resources ([fxliang](https://github.com/rime/weasel/commit/e43c2a00bd714ba7bcec6e31a09be01594d4f80e))
+fix(ui): prevent duplicate DPI scaling in dialogs ([fxliang](https://github.com/rime/weasel/commit/3254218b5fbdfafb8dd9ebccb634ed4ef6219b77))
+fix(FontSettingDialog): fix dip changed font size ([fxliang](https://github.com/rime/weasel/commit/0f587e798b44db2a10aa22b152355f8be46c1bf9))
+fix(FontSettingDialog.cpp): support not positive font point value processing ([fxliang](https://github.com/rime/weasel/commit/b00e9984b4c5132eecfa68e087c5a979b8977af4))
+fix(ui): bound text format cache ([fxliang](https://github.com/rime/weasel/commit/0cb08d360fce73e5438a8de48e0e824a76fc996e))
+fix(ui): prefer WARP for candidate rendering ([fxliang](https://github.com/rime/weasel/commit/830b24c6a6b79158d9a036f41c34ac8c631cc0b0))
+fix(ui): eliminate crash on device loss, add DPI scaling fixes, cleanup dead code ([fxliang](https://github.com/rime/weasel/commit/d0d081c1a5f3d542f911c093c98bea10b7fdf041))
+fix(ui): fix uninitialized sg, OOB array access, and hidden icon overwritten ([fxliang](https://github.com/rime/weasel/commit/5070ef59e304535e01037254e6e4e805e4e27c19))
+fix(ui): fix preedit range clobber, double DPI, GDI leaks and icon handle leaks ([fxliang](https://github.com/rime/weasel/commit/78af684ff9b94d9a7b059ac9a433288e27125ad5))
+fix(ui): remove dead revert_color code, fix CopyDCToBitmap GDI leak, and cache WIC factory ([fxliang](https://github.com/rime/weasel/commit/1f6dec73310aa9b404e47356f7b08520d5631b98))
+fix(ui): GetBmpFromIcon crash ([fxliang](https://github.com/rime/weasel/commit/bcedcca01188f3a40e9ca78bfab5fcc2947286ef))
+fix(ui): candidate windows size is not correct when icon only tip when fullscreenlayout activated ([fxliang](https://github.com/rime/weasel/commit/6e4d9d6b907b811817e4c37bdc19204061468c09))
+fix(ui): label_format regression ([fxliang](https://github.com/rime/weasel/commit/006c272c4452e690307d121254836ca39ac1d773))
+fix(ui): candidate window is not sticky properly when vertical layout set ([fxliang](https://github.com/rime/weasel/commit/405dea4eeb1cb60f01bbadd6e583f9d392e2c389))
+fix(ui): dpi scale issue in high resolution screens ([fxliang](https://github.com/rime/weasel/commit/2bfc840412cc6f52d9bacf1725a7f590b46993e0))
+fix(ui): possible crash points ([fxliang](https://github.com/rime/weasel/commit/caa4a12a2ec8093e0c44e9149c43e02cdeb1eccb))
+fix(ui): avoid abnormal colorful drawings ([fxliang](https://github.com/rime/weasel/commit/226fdc248b8203c6857b556ec518503bbd074949))
+fix(WeaselServer): avoid tray refresh blocking IPC pipe ([fxliang](https://github.com/rime/weasel/commit/d73f6295e8252ed2f7b9c12bae32e9001b1afdaa))
+fix(WeaselSetup): dir and custom button not enable after select custom dir ([fxliang](https://github.com/rime/weasel/commit/287ce64e202c9c573c7cfb5557048ad3f6a5e95c))
+fix(WeaselSetup): persist installing profile and fix ARM32 uninstall ([fxliang](https://github.com/rime/weasel/commit/9d45db1e038ad0913ea8401d4c68fce254285953))
+fix(WeaselTSF): handle non-inline auto-commit without placeholder text ([fxliang](https://github.com/rime/weasel/commit/8f2561f1861ac4fab53e813f3dab9cdb8604a5ea))
+fix: define version macros for C++ builds ([fxliang](https://github.com/rime/weasel/commit/c681ea854add83deec5e8a881efc77f599b3c080))
+fix(WeaselTSF): remove incorrect double quotes from ShellExecuteW path ([qm](https://github.com/rime/weasel/commit/f9203cae5e2b0796d94575b975f62a6be9614b00))
+fix(WeaselTFS): Always update UIElements. ([hwf1324](https://github.com/rime/weasel/commit/93eec2dc33dfcf04c356cce87732b638888fff4d))
+fix(WeaselUI): hover will be triggered, when panel is first created with mouse on some candidate, event mouse not moved, incomplete edit of b3d161e ([fxliang](https://github.com/rime/weasel/commit/022f7492b0be7f74a8891b98d4496eea493a225d))
+fix(WeaselUI): candies.size() might larger then MAX_CANDIDATE_COUNT ([fxliang](https://github.com/rime/weasel/commit/9b2943ca2376767284502a1186a7cca07505809d))
+fix(WeaselUI): fix clipboard memory issue ([fxliang](https://github.com/rime/weasel/commit/5ffbae1eaa5a30d3a888a468461a60a69388bd4f))
+fix(WeaselUI): hover is triggered when mouse not moved ([fxliang](https://github.com/rime/weasel/commit/b3d161ece027903e506945d44b52c33732970f3e))
+fix(WeaselUI): mark metrics of fullscreenlayout ([fxliang](https://github.com/rime/weasel/commit/193a9ad7bdbc9b6fa0b2e9a44d2221fd2d43cfe5))
+fix(WeaselServer): WinSparkle will always open ReleaseNoteUrl in default browser, bundled it with patch ([fxliang](https://github.com/rime/weasel/commit/bccdff65c03fd703dcb6a9356793151327e30f93))
+fix(RimeWithWeasel): join_maintenance_thread to avoid hanging ([fxliang](https://github.com/rime/weasel/commit/5f96faedfcb821a4045ec32b095322aa16383ab0))
+fix(WeaselTSF): multi WeaselServer might be started ([fxliang](https://github.com/rime/weasel/commit/47ed6b1cd4b0b6361a58c241eed8d21f77b4fa55))
+fix(WeaselTSF): couldnot open directory with default file manager but only explorer ([fxliang](https://github.com/rime/weasel/commit/b0d0e861cc29729cc9f59796aaa892a088181e90))
+fix(RimeWithWeasel): tip not shown correctly when margin set nagative, incomplete edit ([fxliang](https://github.com/rime/weasel/commit/6b37e976defd494f54855fb7b4b242e3a09dd5cb))
+fix(WeaselIPC): resources of PipeChannelBase concurrent modification ([fxliang](https://github.com/rime/weasel/commit/773113a52d2f68244cd3575889b4c6f063f79d8b))
+fix(RimeWithWeasel): tip not shown correctly when margin set nagative, and show_notifications not work correctly ([fxliang](https://github.com/rime/weasel/commit/da1ef1ca40779ed3fbdbfd5b6be084841f5e4d6c))
+fix(WeaselSetup): typo in if condiction ([fxliang](https://github.com/rime/weasel/commit/4783148ad42b1a9bed26b9ff4caa81da01ebceb5))
+fix(RimeWithWeasel): Make static variable access thread-safe with std::lock_guard ([fxliang](https://github.com/rime/weasel/commit/b77f4bdcd682a56ee25a973bee5b3b7b3e6bfa03))
+fix(WeaselUI): fix#1672, The candidate box is in the wrong position ([iksyer](https://github.com/rime/weasel/commit/4210a7a67ae1dac08045d72262b8691b592b8eb5))
+fix(WeaselTSF): client dump caused by dereferencing nullptr during CEndCompositionEditSession::DoEditSession ([fxliang](https://github.com/rime/weasel/commit/ef9c8b3096b5d2ff1ab1b4bb0e2017cdd4a79379))
+fix(UI): hang by unexpected nullptr in StandardLayout calculation ([fxliang](https://github.com/rime/weasel/commit/49811d33dd13ce4667cf58e764cf4e5ed30698f6))
+fix: localtime warnings ([fxliang](https://github.com/rime/weasel/commit/c127fa7343d995c93353e1039590ed33ad83b392))
+
+#### Commits
+Guard optional preedit cursor field ([dajiaohuang](https://github.com/rime/weasel/commit/82b50c9e9b9ee0bd31357db6f25ddc804546c7f7))
+perf(WeaselUI): reduce redundant resize and icon conversion ([fxliang](https://github.com/rime/weasel/commit/f499f2177369e34e5381df80e5e882f67f3ad02c))
+perf(WeaselUI): avoid redundant context copies ([fxliang](https://github.com/rime/weasel/commit/51cceef760bb160379634320daa831588a0f9d6a))
+debug(WeaselServer): trace startup initialization ([fxliang](https://github.com/rime/weasel/commit/95b1fb86d553d0b9aac4b7c9db2afae9f6478008))
+perf(logging): gate diagnostics with registry level ([fxliang](https://github.com/rime/weasel/commit/0ffd4f1a19ec0516cc9b527f22fafce14c72efcb))
+fix dpi aware ([fxliang](https://github.com/rime/weasel/commit/75bf44b4186709a76fb3bbcb9ff6ba4e7424ac54))
+fix icon only tip, and lint ([fxliang](https://github.com/rime/weasel/commit/02032cd93e173df11d895fe7676051aee59bb4d4))
+fix (WeaselTSF): Use STDMETHODIMP instead of STDAPI for non-static member functions (#1835) ([chariri](https://github.com/rime/weasel/commit/829b07e640fbc29fd7dd53a7d4e113513fc57479))
+perf(WeaselUI): GdiplusBlur with openmp ([fxliang](https://github.com/rime/weasel/commit/cbe3aab0edaa66309cbfec216c71d0616a1527c7))
+perf(RimeWithWeasel): improve performance of RimeWithWeaselHandler::_Respond ([fxliang](https://github.com/rime/weasel/commit/f701308ee0deb45994eafa95355e5a2ea9e429c2))
+perf(WeaselIPC): optimize message transmission with dynamic sizing ([fxliang](https://github.com/rime/weasel/commit/4eca2ac97a0b3df78cb2c2f7ac7fa7cc0cb77f28))
+revert: 0d20317 and #1281 ([fxliang](https://github.com/rime/weasel/commit/dc99071097df17aab1df61f46f75e5b8e6a8355b))
+
+#### Tests
+test: cover language settings during installation and upgrades ([cary-rowen](https://github.com/rime/weasel/commit/f96ed24a8a535961b6ffc7160d98851a69cee4f8))
+
 <a name="0.17.4"></a>
 ## [0.17.4](https://github.com/rime/weasel/compare/0.17.3...0.17.4)(2025-06-04)
 
