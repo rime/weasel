@@ -47,6 +47,7 @@ elseif is_arch("x86") then
 elseif is_arch("arm") then
   add_linkdirs(atl_lib_dir .. "/arm")
 elseif is_arch("arm64") then
+  add_linkdirs("$(projectdir)/libarm64")
   add_linkdirs(atl_lib_dir .. "/arm64")
 end
 
@@ -54,7 +55,7 @@ add_links("atls", "shell32", "advapi32", "gdi32", "user32", "uuid", "ole32")
 
 includes("WeaselIPC", "WeaselUI", "WeaselTSF")
 
-if is_arch("x64") or is_arch("x86") then
+if is_arch("x64") or is_arch("x86") or is_arch("arm64") then
   includes("RimeWithWeasel", "WeaselIPCServer", "WeaselServer", "WeaselDeployer")
 end
 

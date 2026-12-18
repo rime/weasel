@@ -246,6 +246,24 @@ program_files:
     File /nonfatal "weaselARM64.dll"
     File /nonfatal "weaselARM64X.dll"
   ${EndIf}
+!ifdef BUILD_ARM64
+  ${If} ${IsNativeARM64}
+    File "ARM64\WeaselDeployer.exe"
+    File "ARM64\WeaselServer.exe"
+    File "ARM64\rime.dll"
+    File "ARM64\WinSparkle.dll"
+  ${ElseIf} ${IsNativeAMD64}
+    File "WeaselDeployer.exe"
+    File "WeaselServer.exe"
+    File "rime.dll"
+    File "WinSparkle.dll"
+  ${Else}
+    File "Win32\WeaselDeployer.exe"
+    File "Win32\WeaselServer.exe"
+    File "Win32\rime.dll"
+    File "Win32\WinSparkle.dll"
+  ${EndIf}
+!else
   ; install x64 build for NativeARM64_WINDOWS11 and NativeAMD64_WINDOWS11
   ${If} ${AtLeastWin11} ; Windows 11 and above
     ${If} ${IsNativeARM64}
@@ -278,6 +296,7 @@ program_files:
       File "Win32\WinSparkle.dll"
     ${Endif}
   ${Endif}
+!endif
 
   File "WeaselSetup.exe"
   File "WeaselLanguageProfile.ps1"
