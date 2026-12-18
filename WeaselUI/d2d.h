@@ -95,6 +95,11 @@ struct IsToRoundStruct {
         Hemispherical(false) {}
 };
 
+struct TextLineMetrics {
+  int height;
+  int baseline;
+};
+
 struct D2D {
   // Construct without window; call AttachWindow when HWND is ready.
   D2D(UIStyle& style);
@@ -124,10 +129,23 @@ struct D2D {
                        const int comment_font_point);
   bool OnResize(UINT width, UINT height);
   void SetBrushColor(uint32_t color);
+  HRESULT CreateTextLayout(const wstring& text,
+                           size_t length,
+                           const PtTextFormat& format,
+                           float width,
+                           float height,
+                           ComPtr<IDWriteTextLayout>& layout);
   void GetTextSize(const wstring& text,
                    size_t nCount,
                    PtTextFormat& pTextFormat,
                    LPSIZE lpSize);
+  // Horizontal candidate text uses the style's line box. Ink overhang is
+  // deliberately not included in this result.
+  void GetStableTextSize(const wstring& text,
+                         size_t nCount,
+                         PtTextFormat& pTextFormat,
+                         LPSIZE lpSize);
+  TextLineMetrics GetLineMetrics(const PtTextFormat& pTextFormat) const;
   void SetFontFallback(PtTextFormat textFormat,
                        const std::vector<std::wstring>& fontVector);
   void ParseFontFace(const std::wstring& fontFaceStr,
