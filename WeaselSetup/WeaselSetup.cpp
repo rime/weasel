@@ -5,6 +5,7 @@
 
 #include "resource.h"
 #include "WeaselUtility.h"
+#include <WeaselGameCompatibility.h>
 #include <thread>
 
 #include "InstallOptionsDlg.h"
@@ -163,6 +164,49 @@ LPCTSTR GetParamByPrefix(LPCTSTR lpCmdLine, LPCTSTR prefix) {
              : 0;
 }
 
+static int SetGameCompatibility(bool enabled) {
+  constexpr wchar_t original_name_value[] =
+      L"WeaselGameCompatibilityOriginalName";
+  CRegKey profile_key;
+  LSTATUS status =
+      profile_key.Open(HKEY_LOCAL_MACHINE, weasel::kGameCompatibilityProfileKey,
+                       KEY_QUERY_VALUE | KEY_SET_VALUE);
+  if (status != ERROR_SUCCESS)
+    return status;
+
+  wchar_t current_name[256] = {};
+  ULONG length = _countof(current_name);
+  status = profile_key.QueryStringValue(L"Description", current_name, &length);
+  if (status != ERROR_SUCCESS)
+    return status;
+  if (!current_name[0])
+    return ERROR_INVALID_DATA;
+
+  const bool currently_enabled =
+      wcscmp(current_name, weasel::kGameCompatibilityName) == 0;
+  if (enabled == currently_enabled)
+    return ERROR_SUCCESS;
+
+  if (enabled) {
+    status = profile_key.SetStringValue(original_name_value, current_name);
+    if (status != ERROR_SUCCESS)
+      return status;
+    return profile_key.SetStringValue(L"Description",
+                                      weasel::kGameCompatibilityName);
+  }
+
+  wchar_t original_name[256] = {};
+  length = _countof(original_name);
+  status =
+      profile_key.QueryStringValue(original_name_value, original_name, &length);
+  if (status == ERROR_SUCCESS && original_name[0] &&
+      wcscmp(original_name, weasel::kGameCompatibilityName) != 0) {
+    return profile_key.SetStringValue(L"Description", original_name);
+  }
+  return profile_key.SetStringValue(L"Description",
+                                    get_weasel_ime_name().c_str());
+}
+
 static int Run(LPTSTR lpCmdLine) {
   constexpr bool silent = true;
   // parameter /? or /help to show commandline args
@@ -245,6 +289,15 @@ static int Run(LPTSTR lpCmdLine) {
   if (!wcscmp(L"/release", lpCmdLine)) {
     return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
                           L"UpdateChannel", L"release", REG_SZ);
+  }
+
+  const bool enable_game_compatibility =
+      !wcscmp(L"/enable-game-compatibility", lpCmdLine);
+  if (enable_game_compatibility ||
+      !wcscmp(L"/disable-game-compatibility", lpCmdLine)) {
+    if (!IsProcAdmin())
+      return RestartAsAdmin(lpCmdLine);
+    return SetGameCompatibility(enable_game_compatibility);
   }
 
   if (!IsProcAdmin()) {

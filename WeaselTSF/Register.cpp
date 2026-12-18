@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "Register.h"
 #include <strsafe.h>
+#include <WeaselGameCompatibility.h>
 #include <WeaselUtility.h>
 
 #define CLSID_STRLEN 38  // strlen("{xxxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxx}")
@@ -35,18 +36,24 @@ BOOL RegisterProfiles() {
                               !macauEnable && !sgEnable);
 
   const auto text_service_desc = get_weasel_ime_name();
-  const WCHAR* text_service_desc_str = text_service_desc.c_str();
-  ULONG text_service_desc_len = text_service_desc.size() * sizeof(wchar_t);
+  std::wstring existing_hans_name;
+  const bool game_compatibility =
+      weasel::ReadGameCompatibilityProfileName(existing_hans_name) &&
+      existing_hans_name == weasel::kGameCompatibilityName;
 
   WCHAR achIconFile[MAX_PATH];
   ULONG cchIconFile =
       GetModuleFileNameW(g_hInst, achIconFile, ARRAYSIZE(achIconFile));
 
   const auto register_profile = [&](LANGID langId, BOOL enable) {
+    const auto& description =
+        langId == TEXTSERVICE_LANGID_HANS && game_compatibility
+            ? existing_hans_name
+            : text_service_desc;
     return pInputProcessorProfileMgr->RegisterProfile(
-        c_clsidTextService, langId, c_guidProfile, text_service_desc_str,
-        text_service_desc_len, achIconFile, cchIconFile, TEXTSERVICE_ICON_INDEX,
-        NULL, 0, enable, 0);
+        c_clsidTextService, langId, c_guidProfile, description.c_str(),
+        static_cast<ULONG>(description.size()), achIconFile, cchIconFile,
+        TEXTSERVICE_ICON_INDEX, NULL, 0, enable, 0);
   };
 
   CHECK_HR(register_profile(TEXTSERVICE_LANGID_HANS, hansEnable));
