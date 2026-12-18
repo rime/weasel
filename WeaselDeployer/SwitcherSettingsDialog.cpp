@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <set>
 #include <rime_levers_api.h>
+#include <WeaselGameCompatibility.h>
 #include <WeaselUtility.h>
 #include "WeaselDeployer.h"
 
@@ -98,6 +99,14 @@ LRESULT SwitcherSettingsDialog::OnInitDialog(UINT, WPARAM, LPARAM, BOOL&) {
   get_schemata_.Attach(GetDlgItem(IDC_GET_SCHEMATA));
   get_schemata_.EnableWindow(TRUE);
 
+  if (game_compatibility_tooltip_.Create(m_hWnd, nullptr, nullptr,
+                                         TTS_ALWAYSTIP | TTS_NOPREFIX)) {
+    CToolInfo tool(TTF_SUBCLASS, GetDlgItem(IDC_GAME_COMPATIBILITY), 0, nullptr,
+                   MAKEINTRESOURCEW(IDS_STR_GAME_COMPAT_TOOLTIP));
+    game_compatibility_tooltip_.SetMaxTipWidth(380);
+    game_compatibility_tooltip_.AddTool(&tool);
+  }
+
   Populate();
   InitCtrlRects();
 
@@ -155,6 +164,83 @@ LRESULT SwitcherSettingsDialog::OnGetSchemata(WORD, WORD, HWND hWndCtl, BOOL&) {
   }
   RegCloseKey(hKey);
   return 0;
+}
+
+LRESULT SwitcherSettingsDialog::OnGameCompatibility(WORD, WORD, HWND, BOOL&) {
+  CString title, explanation, error;
+  title.LoadStringW(IDS_STR_GAME_COMPATIBILITY);
+  explanation.LoadStringW(IDS_STR_GAME_COMPAT_RULE);
+  error.LoadStringW(IDS_STR_GAME_COMPAT_FAILED);
+
+  for (;;) {
+    std::wstring profile_name;
+    if (!weasel::ReadGameCompatibilityProfileName(profile_name)) {
+      CString unavailable;
+      unavailable.LoadStringW(IDS_STR_GAME_COMPAT_UNAVAILABLE);
+      MessageBoxW(unavailable, title, MB_OK | MB_ICONINFORMATION);
+      return 0;
+    }
+
+    const bool enabled = profile_name == weasel::kGameCompatibilityName;
+    CString status_format, status, action;
+    status_format.LoadStringW(enabled ? IDS_STR_GAME_COMPAT_ENABLED
+                                      : IDS_STR_GAME_COMPAT_DISABLED);
+    status.Format(status_format, profile_name.c_str());
+    action.LoadStringW(enabled ? IDS_STR_GAME_COMPAT_DISABLE
+                               : IDS_STR_GAME_COMPAT_ENABLE);
+    const TASKDIALOG_BUTTON change_button = {IDOK, action};
+    TASKDIALOGCONFIG dialog = {sizeof(dialog)};
+    dialog.hwndParent = m_hWnd;
+    dialog.dwFlags =
+        TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+    dialog.dwCommonButtons = TDCBF_CLOSE_BUTTON;
+    dialog.pszWindowTitle = title;
+    dialog.pszMainInstruction = status;
+    dialog.pszContent = explanation;
+    dialog.cButtons = 1;
+    dialog.pButtons = &change_button;
+    dialog.nDefaultButton = IDCLOSE;
+    int button = IDCLOSE;
+    if (FAILED(TaskDialogIndirect(&dialog, &button, nullptr, nullptr)) ||
+        button != IDOK) {
+      return 0;
+    }
+
+    wchar_t module_path[MAX_PATH];
+    const DWORD path_length =
+        GetModuleFileNameW(nullptr, module_path, _countof(module_path));
+    if (!path_length || path_length >= _countof(module_path)) {
+      MessageBoxW(error, title, MB_OK | MB_ICONERROR);
+      return 0;
+    }
+    const auto setup_path =
+        std::filesystem::path(module_path).parent_path() / L"WeaselSetup.exe";
+    SHELLEXECUTEINFOW request = {sizeof(request)};
+    request.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+    request.hwnd = m_hWnd;
+    request.lpVerb = L"runas";
+    request.lpFile = setup_path.c_str();
+    request.lpParameters = enabled ? L"/disable-game-compatibility"
+                                   : L"/enable-game-compatibility";
+    request.nShow = SW_SHOWNORMAL;
+    if (!ShellExecuteExW(&request)) {
+      if (GetLastError() != ERROR_CANCELLED)
+        MessageBoxW(error, title, MB_OK | MB_ICONERROR);
+      continue;
+    }
+    DWORD exit_code = ERROR_GEN_FAILURE;
+    if (request.hProcess) {
+      if (WaitForSingleObject(request.hProcess, INFINITE) == WAIT_OBJECT_0)
+        GetExitCodeProcess(request.hProcess, &exit_code);
+      CloseHandle(request.hProcess);
+    }
+    std::wstring updated_name;
+    if (exit_code != ERROR_SUCCESS ||
+        !weasel::ReadGameCompatibilityProfileName(updated_name) ||
+        (updated_name == weasel::kGameCompatibilityName) == enabled) {
+      MessageBoxW(error, title, MB_OK | MB_ICONERROR);
+    }
+  }
 }
 
 LRESULT SwitcherSettingsDialog::OnOK(WORD, WORD code, HWND, BOOL&) {

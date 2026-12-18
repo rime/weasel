@@ -17,6 +17,7 @@ class SwitcherSettingsDialog : public CDialogDpiAware<SwitcherSettingsDialog> {
   MESSAGE_HANDLER(WM_INITDIALOG, OnInitDialog)
   MESSAGE_HANDLER(WM_CLOSE, OnClose)
   COMMAND_HANDLER(IDC_GET_SCHEMATA, BN_CLICKED, OnGetSchemata)
+  COMMAND_HANDLER(IDC_GAME_COMPATIBILITY, BN_CLICKED, OnGameCompatibility)
   COMMAND_ID_HANDLER(IDOK, OnOK)
   NOTIFY_HANDLER(IDC_SCHEMA_LIST, LVN_ITEMCHANGED, OnSchemaListItemChanged)
   END_MSG_MAP()
@@ -24,6 +25,7 @@ class SwitcherSettingsDialog : public CDialogDpiAware<SwitcherSettingsDialog> {
   LRESULT OnInitDialog(UINT, WPARAM, LPARAM, BOOL&);
   LRESULT OnClose(UINT, WPARAM, LPARAM, BOOL&);
   LRESULT OnGetSchemata(WORD, WORD, HWND, BOOL&);
+  LRESULT OnGameCompatibility(WORD, WORD, HWND, BOOL&);
   LRESULT OnOK(WORD, WORD, HWND, BOOL&);
   LRESULT OnSchemaListItemChanged(int, LPNMHDR, BOOL&);
 
@@ -39,4 +41,5 @@ class SwitcherSettingsDialog : public CDialogDpiAware<SwitcherSettingsDialog> {
   CStatic description_;
   CEdit hotkeys_;
   CButton get_schemata_;
+  CToolTipCtrl game_compatibility_tooltip_;
 };
