@@ -266,6 +266,14 @@ DWORD ServerImpl::OnFocusOut(WEASEL_IPC_COMMAND uMsg,
   return 0;
 }
 
+DWORD ServerImpl::OnSetInputPrivacy(WEASEL_IPC_COMMAND uMsg,
+                                    DWORD wParam,
+                                    DWORD lParam) {
+  if (m_pRequestHandler)
+    m_pRequestHandler->SetInputPrivacy(wParam, lParam);
+  return 0;
+}
+
 DWORD ServerImpl::OnUpdateInputPosition(WEASEL_IPC_COMMAND uMsg,
                                         DWORD wParam,
                                         DWORD lParam) {
@@ -402,6 +410,7 @@ void ServerImpl::HandlePipeMessage(PipeMessage pipe_msg, _Resp resp) {
   PIPE_MSG_HANDLE(WEASEL_IPC_SHUTDOWN_SERVER, OnShutdownServer)
   PIPE_MSG_HANDLE(WEASEL_IPC_FOCUS_IN, OnFocusIn)
   PIPE_MSG_HANDLE(WEASEL_IPC_FOCUS_OUT, OnFocusOut)
+  PIPE_MSG_HANDLE(WEASEL_IPC_SET_INPUT_PRIVACY, OnSetInputPrivacy)
   PIPE_MSG_HANDLE(WEASEL_IPC_UPDATE_INPUT_POS, OnUpdateInputPosition)
   PIPE_MSG_HANDLE(WEASEL_IPC_START_MAINTENANCE, OnStartMaintenance)
   PIPE_MSG_HANDLE(WEASEL_IPC_END_MAINTENANCE, OnEndMaintenance)

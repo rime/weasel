@@ -14,6 +14,9 @@ show_notifications: true
 show_notifications_time: 1200
 # use global ascii status
 global_ascii: false
+# don't learn from input fields marked private, e.g. private browsing windows
+# (password fields are never learned from)
+respect_private_input: true
 
 style:
   antialias_mode: default

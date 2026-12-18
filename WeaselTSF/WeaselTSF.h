@@ -135,6 +135,10 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   /* IPC */
   bool _EnsureServerConnected();
 
+  /* Input scope */
+  void _UpdateInputPrivacy(com_ptr<ITfContext> pContext);
+  void _SetInputPrivacy(DWORD privacy);
+
   /* UI */
   void _UpdateUI(const weasel::Context& ctx, const weasel::Status& status);
   void _StartUI();
