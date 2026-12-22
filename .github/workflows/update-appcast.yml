@@ -6,7 +6,7 @@ jobs:
 
   update_appcast:
 
-    runs-on: windows-2019
+    runs-on: ubuntu-latest
 
     steps:
       - name: Update Appcast
