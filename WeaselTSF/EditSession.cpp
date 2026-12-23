@@ -46,8 +46,11 @@ STDMETHODIMP WeaselTSF::DoEditSession(TfEditCookie ec) {
     if (_status.composing && (compositionEnded || !_IsComposing())) {
       _StartComposition(_pEditSessionContext,
                         _fCUASWorkaroundEnabled && !config.inline_preedit);
-    } else if (!_status.composing && _IsComposing()) {
-      _EndComposition(_pEditSessionContext, true);
+    } else if (!_status.composing && !compositionEnded) {
+      if (_IsComposing())
+        _EndComposition(_pEditSessionContext, true);
+      else
+        _EndUI();  // The host may have terminated its empty composition first.
     }
     if (_IsComposing() && config.inline_preedit) {
       _ShowInlinePreedit(_pEditSessionContext, context);
@@ -57,14 +60,8 @@ STDMETHODIMP WeaselTSF::DoEditSession(TfEditCookie ec) {
   // For a normal update, position the panel before publishing new candidates.
   // After a commit, the replacement composition's extent session flushes the
   // pending UI from _SetCompositionPosition().
-  if (ok && _IsComposing() && !compositionEnded)
+  if (ok && _hasPendingUI && _IsComposing() && !compositionEnded)
     _UpdateCompositionWindow(_pEditSessionContext);
-
-  // Wait for the current composition's real text extent before painting new
-  // candidates. This avoids one frame at the previous caret position.
-  if (!(_status.composing && _IsComposing())) {
-    _UpdateUI(*context, _status);
-  }
 
   return TRUE;
 }

@@ -74,10 +74,14 @@ STDMETHODIMP CCandidateList::GetGUID(GUID* pguid) {
 }
 
 STDMETHODIMP CCandidateList::Show(BOOL showCandidateWindow) {
-  if (showCandidateWindow)
-    _ui->Show();
-  else
-    _ui->Hide();
+  const bool visible = showCandidateWindow && _uiStarted && _pbShow &&
+                       _ui->status().composing;
+  if (visible != !!_ui->IsShown()) {
+    if (visible)
+      _ui->Show();
+    else
+      _ui->Hide();
+  }
   return S_OK;
 }
 
@@ -199,23 +203,24 @@ STDMETHODIMP CCandidateList::FinalizeExactCompositionString() {
 }
 
 void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
+  // Late results must not repopulate a parked panel after EndUI.
+  if (!_uiStarted)
+    return;
   if (_ui->style().inline_preedit) {
     _ui->style().client_caps |= weasel::INLINE_PREEDIT_CAPABLE;
   } else {
     _ui->style().client_caps &= ~weasel::INLINE_PREEDIT_CAPABLE;
   }
 
-  /// In UWP, candidate window will only be shown
-  /// if it is owned by active view window
-  //_UpdateOwner();
-  _ui->Update(ctx, status);
+  _ui->Update(ctx, status, _pbShow && status.composing);
+  // A busy host may defer WM_PAINT until after key-up. Only flush invalid
+  // regions on our own thread. Still notify UI-less hosts and screen readers.
+  HWND panel = _ui->hwnd();
+  if (panel && _pbShow && status.composing && ::IsWindowVisible(panel) &&
+      ::GetWindowThreadProcessId(panel, nullptr) == ::GetCurrentThreadId())
+    ::UpdateWindow(panel);
   if (_uiStarted)
     _UpdateUIElement();
-
-  if (status.composing)
-    Show(_pbShow);
-  else
-    Show(FALSE);
 }
 
 void CCandidateList::UpdateStyle(const UIStyle& sty) {
@@ -227,14 +232,12 @@ void CCandidateList::UpdateInputPosition(RECT const& rc) {
 }
 
 void CCandidateList::Destroy() {
-  // EndUI();
-  Show(FALSE);
+  EndUI();
   _DisposeUIWindow();
 }
 
 void CCandidateList::DestroyAll() {
-  // EndUI();
-  Show(FALSE);
+  EndUI();
   _DisposeUIWindowAll();
 }
 UIStyle& CCandidateList::style() {
@@ -253,9 +256,9 @@ HWND CCandidateList::_GetActiveWnd() {
   // Reset current context
   _pContextDocument = nullptr;
 
-  if (pThreadMgr != nullptr && SUCCEEDED(pThreadMgr->GetFocus(&pDocumentMgr)) &&
-      SUCCEEDED(pDocumentMgr->GetTop(&pContext)) &&
-      SUCCEEDED(pContext->GetActiveView(&pContextView))) {
+  if (pThreadMgr && SUCCEEDED(pThreadMgr->GetFocus(&pDocumentMgr)) &&
+      pDocumentMgr && SUCCEEDED(pDocumentMgr->GetTop(&pContext)) && pContext &&
+      SUCCEEDED(pContext->GetActiveView(&pContextView)) && pContextView) {
     // Set current context
     _pContextDocument = pContext;
     pContextView->GetWnd(&w);
@@ -309,34 +312,27 @@ void CCandidateList::StartUI() {
   if (FAILED(pUIElementMgr->BeginUIElement(this, &_pbShow, &uiid)))
     return;
   _uiStarted = true;
-  // pUIElementMgr->UpdateUIElement(uiid);
-  if (_pbShow) {
-    _ui->style() = _style;
+  _ui->style() = _style;
+  if (_pbShow)
     _MakeUIWindow();
-    if (!_ui_warmed_up && _ui->hwnd() != nullptr) {
-      // Warm up render resources before first visible paint in TSF path.
-      _ui->Refresh();
-      _ui->Hide();
-      _ui_warmed_up = true;
-    }
-  }
+  else if (_ui->hwnd())
+    _DisposeUIWindow();
 }
 
 void CCandidateList::EndUI() {
   if (!_uiStarted)
     return;
 
+  const DWORD id = uiid;
+  _uiStarted = false;
+  _pContextDocument = nullptr;
+  _ui->EndComposition();
   com_ptr<ITfThreadMgr> pThreadMgr = _tsf->_GetThreadMgr();
   if (pThreadMgr) {
     com_ptr<ITfUIElementMgr> emgr;
-    auto hr = pThreadMgr->QueryInterface(&emgr);
-    if (FAILED(hr))
-      return;
-    if (emgr != NULL)
-      emgr->EndUIElement(uiid);
+    if (SUCCEEDED(pThreadMgr->QueryInterface(&emgr)) && emgr)
+      emgr->EndUIElement(id);
   }
-  _uiStarted = false;
-  _DisposeUIWindow();
 }
 
 com_ptr<ITfContext> CCandidateList::GetContextDocument() {
@@ -349,6 +345,7 @@ void CCandidateList::_DisposeUIWindow() {
   }
 
   _ui->Destroy();
+  _owner = nullptr;
 }
 
 void CCandidateList::_DisposeUIWindowAll() {
@@ -358,11 +355,15 @@ void CCandidateList::_DisposeUIWindowAll() {
 
   // call _ui->Destroy(true) to clean resources
   _ui->Destroy(true);
-  _ui_warmed_up = false;
+  _owner = nullptr;
 }
 
 void CCandidateList::_MakeUIWindow() {
   HWND p = _GetActiveWnd();
+  // A popup owned by another document must never be reused across hosts.
+  if (_ui->hwnd() && (!p || p != _owner))
+    _DisposeUIWindow();
+  _owner = p;
   _ui->Create(p);
 }
 
@@ -375,14 +376,22 @@ void WeaselTSF::_StartUI() {
 }
 
 void WeaselTSF::_EndUI() {
+  ++_compositionGeneration;
+  _hasPendingUI = false;
+  _pendingUIContext.reset();
   _cand->EndUI();
 }
 
 void WeaselTSF::_ShowUI() {
+  if (_hasPendingUI && _IsComposing()) {
+    _UpdateCompositionWindow(_pEditSessionContext);
+    return;
+  }
   _cand->Show(TRUE);
 }
 
 void WeaselTSF::_HideUI() {
+  ++_compositionGeneration;
   _cand->Show(FALSE);
 }
 
