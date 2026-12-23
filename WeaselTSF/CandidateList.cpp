@@ -74,8 +74,8 @@ STDMETHODIMP CCandidateList::GetGUID(GUID* pguid) {
 }
 
 STDMETHODIMP CCandidateList::Show(BOOL showCandidateWindow) {
-  const bool visible = showCandidateWindow && _uiStarted && _pbShow &&
-                       _ui->status().composing;
+  const bool visible =
+      showCandidateWindow && _uiStarted && _pbShow && _ui->status().composing;
   if (visible != !!_ui->IsShown()) {
     if (visible)
       _ui->Show();

@@ -53,7 +53,7 @@ HRESULT CStartCompositionEditSession::Start(TfEditCookie ec) {
                                 (LPVOID*)&pContextComposition) != S_OK)
     return hr;
   hr = pContextComposition->StartComposition(ec, pRangeComposition,
-                                              _pTextService, &pComposition);
+                                             _pTextService, &pComposition);
   if (hr == S_OK && pComposition) {
     if (!_pTextService->_IsCurrentEdit(_pContext, _generation)) {
       pComposition->EndComposition(ec);
@@ -84,9 +84,8 @@ void WeaselTSF::_StartComposition(com_ptr<ITfContext> pContext,
                                   BOOL fCUASWorkaroundEnabled) {
   const unsigned generation = ++_compositionGeneration;
   com_ptr<CStartCompositionEditSession> pStartCompositionEditSession;
-  pStartCompositionEditSession.Attach(
-      new CStartCompositionEditSession(this, pContext, fCUASWorkaroundEnabled,
-                                       generation));
+  pStartCompositionEditSession.Attach(new CStartCompositionEditSession(
+      this, pContext, fCUASWorkaroundEnabled, generation));
   _cand->StartUI();
   if (pStartCompositionEditSession != nullptr) {
     HRESULT hr = E_FAIL;
@@ -207,8 +206,8 @@ STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
     // A selection range is only needed when there is no composition range.
     TF_SELECTION selection = {};
     ULONG fetched = 0;
-    HRESULT hr = _pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &selection,
-                                        &fetched);
+    HRESULT hr = _pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1,
+                                         &selection, &fetched);
     if (FAILED(hr))
       return hr;
     if (fetched != 1 || !selection.range)
@@ -255,16 +254,16 @@ BOOL WeaselTSF::_UpdateCompositionWindow(com_ptr<ITfContext> pContext) {
       !pContextView || !_IsCurrentEdit(pContext, generation))
     return FALSE;
   com_ptr<CGetTextExtentEditSession> pEditSession;
-  pEditSession.Attach(
-      new CGetTextExtentEditSession(this, pContext, pContextView, _pComposition,
-                                    _cand->style().enhanced_position,
-                                    generation));
+  pEditSession.Attach(new CGetTextExtentEditSession(
+      this, pContext, pContextView, _pComposition,
+      _cand->style().enhanced_position, generation));
   if (pEditSession == NULL) {
     return FALSE;
   }
   HRESULT hr = E_FAIL;
   return SUCCEEDED(pContext->RequestEditSession(
-             _tfClientId, pEditSession, TF_ES_ASYNCDONTCARE | TF_ES_READ, &hr)) &&
+             _tfClientId, pEditSession, TF_ES_ASYNCDONTCARE | TF_ES_READ,
+             &hr)) &&
          SUCCEEDED(hr);
 }
 
