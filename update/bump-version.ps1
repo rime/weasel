@@ -118,7 +118,7 @@ function update_xml {
   replace_str -filePath "$filePath" -pat_orig "\d+\.\d+\.\d+" -pat_replace $tag
   replace_str -filePath "$filePath" `
     -pat_orig "(?<=<sparkle:releaseNotesLink>)[^>]*(?=</sparkle:releaseNotesLink>)" `
-    -pat_replace "http://rime.github.io/release/weasel/"
+    -pat_replace "https://rime.github.io/release/weasel/"
   replace_str -filePath "$filePath" `
     -pat_orig "(?<=<pubDate>).*?(?=</pubDate>)" -pat_replace "$currentDateTime"
   Write-Host "$filePath updated"
