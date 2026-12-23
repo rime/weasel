@@ -52,7 +52,7 @@ void UI::UpdateInputPosition(RECT const& rc) {
     pimpl_->panel.MoveTo(rc);
   }
 }
-void UI::Update(const Context& ctx, const Status& status) {
+void UI::Update(const Context& ctx, const Status& status, bool reveal) {
   if (ctx_ == ctx && status_ == status)
     return;
   ctx_ = ctx;
@@ -66,7 +66,8 @@ void UI::Update(const Context& ctx, const Status& status) {
       }
     }
   }
-  Refresh();
+  if (pimpl_ && pimpl_->panel.IsWindow())
+    pimpl_->panel.Refresh(reveal);
 }
 void UI::Refresh() {
   if (pimpl_) {
@@ -91,6 +92,15 @@ void UI::Hide() {
   if (pimpl_) {
     pimpl_->Hide();
   }
+}
+void UI::EndComposition() {
+  if (pimpl_ && pimpl_->panel.IsWindow()) {
+    if (IsShown())
+      Hide();
+    pimpl_->panel.ResetComposition();
+  }
+  ctx_.clear();
+  status_.reset();
 }
 void UI::Destroy(bool full) {
   if (pimpl_) {
