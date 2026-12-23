@@ -247,5 +247,6 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   bool _hasPendingUI = false;
   // An async end can leave the old ITfComposition alive until the next edit.
   unsigned _compositionGeneration = 0;
+  unsigned _activeCompositionGeneration = 0;
   unsigned _caretRevision = 0;
 };

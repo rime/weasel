@@ -53,8 +53,12 @@ void UI::UpdateInputPosition(RECT const& rc) {
   }
 }
 void UI::Update(const Context& ctx, const Status& status, bool reveal) {
-  if (ctx_ == ctx && status_ == status)
+  if (ctx_ == ctx && status_ == status) {
+    // Returning to the same document can restore unchanged candidates.
+    if (reveal && pimpl_ && pimpl_->panel.IsWindow() && !IsShown())
+      pimpl_->panel.Refresh(true);
     return;
+  }
   ctx_ = ctx;
   status_ = status;
   if (style_.candidate_abbreviate_length > 0) {

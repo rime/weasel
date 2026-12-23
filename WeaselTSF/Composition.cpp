@@ -19,6 +19,7 @@ class CStartCompositionEditSession : public CEditSession {
   STDMETHODIMP DoEditSession(TfEditCookie ec);
 
  private:
+  HRESULT Start(TfEditCookie ec);
   BOOL _fCUASWorkaroundEnabled;
   const unsigned _generation;
 };
@@ -26,6 +27,16 @@ class CStartCompositionEditSession : public CEditSession {
 STDMETHODIMP CStartCompositionEditSession::DoEditSession(TfEditCookie ec) {
   if (!_pTextService->_IsCurrentEdit(_pContext, _generation))
     return S_OK;
+  HRESULT hr = Start(ec);
+  // A host can reject a start even after scheduling the edit asynchronously.
+  // In that case there will be no text extent to publish this preedit.
+  if (_pTextService->_IsCurrentEdit(_pContext, _generation) &&
+      !_pTextService->_IsComposing())
+    _pTextService->_FlushPendingUI();
+  return hr;
+}
+
+HRESULT CStartCompositionEditSession::Start(TfEditCookie ec) {
   HRESULT hr = E_FAIL;
   com_ptr<ITfInsertAtSelection> pInsertAtSelection;
   com_ptr<ITfRange> pRangeComposition;
@@ -82,9 +93,8 @@ void WeaselTSF::_StartComposition(com_ptr<ITfContext> pContext,
     HRESULT request = pContext->RequestEditSession(
         _tfClientId, pStartCompositionEditSession,
         TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hr);
-    // Preserve the fallback for hosts that reject a composition outright.
-    // A queued start will instead publish from its own text extent.
-    if ((FAILED(request) || hr != TF_S_ASYNC) && !_IsComposing() &&
+    // A rejected edit request has no callback.
+    if ((FAILED(request) || FAILED(hr)) && !_IsComposing() &&
         _IsCurrentEdit(pContext, generation))
       _FlushPendingUI();
   }
@@ -117,7 +127,9 @@ STDMETHODIMP CEndCompositionEditSession::DoEditSession(TfEditCookie ec) {
   if (!_pTextService || !_pContext)
     return S_OK;
 
-  _pTextService->_ClearCompositionDisplayAttributes(ec, _pContext);
+  // The host may already have ended this range or started a new one.
+  if (_pTextService->_IsCurrentComposition(_pComposition))
+    _pTextService->_ClearCompositionDisplayAttributes(ec, _pContext);
 
   com_ptr<ITfRange> pCompositionRange;
   if (_clear && _pComposition->GetRange(&pCompositionRange) == S_OK)
@@ -447,7 +459,10 @@ STDMETHODIMP WeaselTSF::OnCompositionTerminated(TfEditCookie ecWrite,
   // preedit. Keep Rime's composing state; the next key will create a fresh
   // TSF composition. Only an inactive Rime session should be aborted here.
   if (_status.composing) {
+    const auto generation = _activeCompositionGeneration;
     _FinalizeComposition();
+    if (generation == _compositionGeneration)
+      _FlushPendingUI();
     return S_OK;
   }
 
@@ -473,6 +488,7 @@ void WeaselTSF::_FinalizeComposition() {
 }
 
 void WeaselTSF::_SetComposition(com_ptr<ITfComposition> pComposition) {
+  _activeCompositionGeneration = _compositionGeneration;
   _pComposition = pComposition;
 }
 
