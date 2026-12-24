@@ -71,6 +71,19 @@ void StandardLayout::RecalculateSizes() {
   _candidateLabelSizes.clear();
   _candidateTextSizes.clear();
   _candidateCommentSizes.clear();
+  const bool stable_horizontal =
+      _style.layout_type == UIStyle::LAYOUT_HORIZONTAL ||
+      _style.layout_type == UIStyle::LAYOUT_HORIZONTAL_FULLSCREEN;
+  _candidateLabelLineMetrics = stable_horizontal && labelFontValid
+                                   ? _pD2D->GetLineMetrics(_pD2D->pLabelFormat)
+                                   : TextLineMetrics{0, 0};
+  _candidateTextLineMetrics = stable_horizontal && textFontValid
+                                  ? _pD2D->GetLineMetrics(_pD2D->pTextFormat)
+                                  : TextLineMetrics{0, 0};
+  _candidateCommentLineMetrics =
+      stable_horizontal && cmtFontValid
+          ? _pD2D->GetLineMetrics(_pD2D->pCommentFormat)
+          : TextLineMetrics{0, 0};
   for (size_t i = 0; i < candidates.size(); ++i) {
     CSize labelSize(0, 0), textSize(0, 0), commentSize(0, 0);
     if (labelFontValid) {

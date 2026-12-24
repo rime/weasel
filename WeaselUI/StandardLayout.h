@@ -106,6 +106,11 @@ class StandardLayout : public Layout {
   std::vector<CSize> _candidateTextSizes;
   std::vector<CSize> _candidateCommentSizes;
 
+  // Style-owned line boxes for horizontal candidates, shared by every row.
+  TextLineMetrics _candidateLabelLineMetrics{0, 0};
+  TextLineMetrics _candidateTextLineMetrics{0, 0};
+  TextLineMetrics _candidateCommentLineMetrics{0, 0};
+
   CSize _markTextSize;
 
   bool _pageEnabled;
