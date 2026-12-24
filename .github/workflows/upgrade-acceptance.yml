@@ -145,7 +145,8 @@ jobs:
             .\test\TestWeaselUpgrade.ps1 -Installer $candidate.FullName
           } else {
             .\test\TestCrossVersion.ps1 -Installer $candidate.FullName -Scenario $env:SCENARIO
-          }      - name: Inspect hosted deployment failure
+          }
+      - name: Inspect hosted deployment failure
         if: failure()
         shell: powershell
         run: |
