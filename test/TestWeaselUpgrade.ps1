@@ -35,6 +35,60 @@ function Get-LanguageState($languages = (Get-WinUserLanguageList)) {
     }) -join ';'
 }
 
+function Assert-StartupShortcutProbe([string]$InstallDirectory) {
+  $server = Join-Path $InstallDirectory 'WeaselServer.exe'
+  $startup = [Environment]::GetFolderPath('Startup', 'Create')
+  $shortcut = Join-Path $startup 'WeaselServer.lnk'
+  if (Test-Path -LiteralPath $shortcut) {
+    throw 'The startup shortcut test requires a clean Startup folder.'
+  }
+
+  # Keep the fixture in the actual installation root: a shortcut under a temp
+  # directory does not exercise the shell's Program Files architecture mapping.
+  $fixture = Join-Path (Split-Path -Parent $InstallDirectory) ('weasel-startup-test-' + [guid]::NewGuid())
+  $otherServer = Join-Path $fixture 'WeaselServer.exe'
+  $shell = New-Object -ComObject WScript.Shell
+  New-Item -ItemType Directory -Path $fixture | Out-Null
+  try {
+    Set-Content -LiteralPath $otherServer -Value 'Startup detection fixture, not an executable.'
+    foreach ($case in @(
+      @{ Target = $null; ExitCode = 0 },
+      @{ Target = $server; ExitCode = 0 },
+      @{ Target = $otherServer; ExitCode = 1 }
+    )) {
+      if ($case.Target) {
+        $link = $shell.CreateShortcut($shortcut)
+        $link.TargetPath = $case.Target
+        $link.Save()
+        $hash = (Get-FileHash -LiteralPath $shortcut).Hash
+      }
+      $probe = [Diagnostics.Process]::Start($server, '/check-startup-link')
+      try {
+        if (-not $probe.WaitForExit(10000)) {
+          $probe.Kill()
+          throw 'Startup shortcut probe timed out.'
+        }
+        if ($probe.ExitCode -ne $case.ExitCode) {
+          throw ('Unexpected startup shortcut probe result for "' + $case.Target +
+            '": expected ' + $case.ExitCode + '; got ' + $probe.ExitCode)
+        }
+      } finally {
+        $probe.Dispose()
+      }
+      if ($case.Target -and (Get-FileHash -LiteralPath $shortcut).Hash -ne $hash) {
+        throw 'Startup shortcut probe modified the shortcut.'
+      }
+    }
+  } finally {
+    foreach ($path in @($shortcut, $otherServer, $fixture)) {
+      if (Test-Path -LiteralPath $path) {
+        Remove-Item -LiteralPath $path -Force
+      }
+    }
+  }
+  Write-Output 'Startup shortcut check detected the sibling server without modifying the shortcut.'
+}
+
 $originalLanguages = Get-WinUserLanguageList
 $originalDisplayLanguage = Get-WinUILanguageOverride
 $originalInputMethod = Get-WinDefaultInputMethodOverride
@@ -53,6 +107,7 @@ try {
   }
 
   $installDirectory = (Get-ItemProperty $registryPath).WeaselRoot
+  Assert-StartupShortcutProbe $installDirectory
   $setup = Join-Path $installDirectory 'WeaselSetup.exe'
   # /i must replace system DLLs even though the previous TSF install remains.
   Remove-ItemProperty $registryPath -Name WeaselRoot

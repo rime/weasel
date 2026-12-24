@@ -1,7 +1,8 @@
 // From a VS Developer Command Prompt:
-// cl /nologo /std:c++17 /EHsc test\TestWeaselStartupShortcut.cpp ole32.lib
-// uuid.lib TestWeaselStartupShortcut.exe <new, disposable fixture directory>
-#include "../WeaselSetup/StartupShortcut.h"
+//   cl /nologo /std:c++17 /EHsc test\TestWeaselStartupShortcut.cpp ^
+//      ole32.lib shell32.lib uuid.lib
+//   TestWeaselStartupShortcut.exe <new, disposable fixture directory>
+#include "../WeaselServer/StartupShortcut.h"
 
 #include <fstream>
 #include <iostream>

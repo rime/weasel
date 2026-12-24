@@ -341,9 +341,10 @@ program_files:
   ; Start WeaselServer
   Exec "$INSTDIR\WeaselServer.exe"
 
-  ; A user Startup shortcut can replace the new server at next sign-in.
+  ; Use the installed server, not Win32 WeaselSetup. On 64-bit Windows the
+  ; latter can read a Program Files shortcut as pointing to Program Files (x86).
   ClearErrors
-  ExecWait '"$INSTDIR\WeaselSetup.exe" /check-startup-link' $R2
+  ExecWait '"$INSTDIR\WeaselServer.exe" /check-startup-link' $R2
   ${IfNot} ${Errors}
   ${AndIf} $R2 == 1
     DetailPrint "$(WARNSTARTUPLINK)"

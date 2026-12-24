@@ -46,4 +46,22 @@ inline bool HasOtherStartupServer(
          !(attributes & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+// Caller initializes COM. Use this executable's path for the comparison, not
+// the path of the installer or the 32-bit setup helper.
+inline bool HasOtherUserStartupServer() {
+  wchar_t startup[MAX_PATH] = {};
+  if (FAILED(SHGetFolderPathW(nullptr, CSIDL_STARTUP, nullptr,
+                              SHGFP_TYPE_CURRENT, startup)))
+    return false;
+
+  wchar_t server[MAX_PATH] = {};
+  const DWORD length = GetModuleFileNameW(nullptr, server, _countof(server));
+  if (!length || length >= _countof(server))
+    return false;
+
+  return HasOtherStartupServer(
+      std::filesystem::path(startup) / L"WeaselServer.lnk",
+      std::filesystem::path(server));
+}
+
 }  // namespace weasel
