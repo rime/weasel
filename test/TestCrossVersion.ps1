@@ -88,6 +88,6 @@ if (!(Select-String -LiteralPath "$user\build\weasel.yaml" -Pattern '^\s+font_po
 Invoke-Checked "$new\uninstall.exe" '/S'
 for ($i=0; $i -lt 180 -and ((Test-Path $reg) -or (Test-Path "$new\WeaselServer.exe")); $i++) {Start-Sleep -Milliseconds 500}
 if ((Test-Path $reg) -or (Get-Process WeaselServer -ErrorAction SilentlyContinue) -or
-    (Get-ItemPropertyValue $run WeaselServer -ErrorAction SilentlyContinue) -or (Test-Path "$new\WeaselServer.exe")) {throw 'Incomplete uninstall'}
+    ((Get-Item -LiteralPath $run).GetValueNames() -contains 'WeaselServer') -or (Test-Path "$new\WeaselServer.exe")) {throw 'Incomplete uninstall'}
 if (((Get-FileHash @($theme,$words)).Hash -join ':') -ne $before) {throw 'Uninstall changed user files'}
 Write-Host "PASS $Scenario"
