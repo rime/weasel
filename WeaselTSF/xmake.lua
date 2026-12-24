@@ -3,7 +3,11 @@ target("WeaselTSF")
   add_files("./*.cpp", "WeaselTSF.def")
   add_rules("add_rcfiles", "use_weaselconstants")
   add_deps("WeaselIPC", "WeaselUI")
-  add_links("oleaut32")
+  add_links("oleaut32", "delayimp")
+  -- Loading the text service alone should not load the candidate UI renderer.
+  for _, dll in ipairs({"d2d1", "dwrite", "d3d11", "dxgi", "dcomp"}) do
+    add_shflags("/DELAYLOAD:" .. dll .. ".dll", {force = true})
+  end
   add_cxflags("/GL-", {force = true})
   local fname = ''
   if is_arch("x86") then
