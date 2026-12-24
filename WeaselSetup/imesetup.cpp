@@ -6,6 +6,7 @@
 #include <WeaselConstants.h>
 #include <WeaselUtility.h>
 #include "InstallOptionsDlg.h"
+#include "InstallComponent.h"
 
 // {A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}
 static const GUID c_clsidTextService = {
@@ -24,21 +25,6 @@ static const GUID c_guidProfile = {
 #define WEASEL_WER_KEY                            \
   L"SOFTWARE\\Microsoft\\Windows\\Windows Error " \
   L"Reporting\\LocalDumps\\WeaselServer.exe"
-
-BOOL copy_file(const std::wstring& src, const std::wstring& dest) {
-  BOOL ret = CopyFile(src.c_str(), dest.c_str(), FALSE);
-  if (!ret) {
-    for (int i = 0; i < 10; ++i) {
-      std::wstring old = dest + L".old." + std::to_wstring(i);
-      if (MoveFileEx(dest.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-        MoveFileEx(old.c_str(), NULL, MOVEFILE_DELAY_UNTIL_REBOOT);
-        break;
-      }
-    }
-    ret = CopyFile(src.c_str(), dest.c_str(), FALSE);
-  }
-  return ret;
-}
 
 BOOL delete_file(const std::wstring& file) {
   BOOL ret = DeleteFile(file.c_str());
@@ -202,6 +188,55 @@ static user_language_profile_result update_user_language_profile(
   return user_language_profile_result::failed;
 }
 
+// Keep the file backups until all mandatory registration writes succeed.
+static int publish_install(const std::wstring& ime_src_path,
+                           const std::wstring& profile,
+                           bool silent) {
+  // 写注册表
+  WCHAR drive[_MAX_DRIVE];
+  WCHAR dir[_MAX_DIR];
+  _wsplitpath_s(ime_src_path.c_str(), drive, _countof(drive), dir,
+                _countof(dir), NULL, 0, NULL, 0);
+  std::wstring rootDir = std::wstring(drive) + dir;
+  rootDir.pop_back();
+  const std::wstring executable = L"WeaselServer.exe";
+  auto ret = SetRegKeyValue(HKEY_LOCAL_MACHINE, WEASEL_REG_KEY,
+                            L"ServerExecutable", executable.c_str(), REG_SZ);
+  if (FAILED(HRESULT_FROM_WIN32(ret))) {
+    MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERRREGIMEWRITESVREXE,
+                          IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
+    return 1;
+  }
+
+  // persist the installing profile so that uninstall removes the right one
+  const WCHAR PROFILE_KEY[] = L"Software\\Rime\\Weasel";
+  ret = SetRegKeyValue(HKEY_CURRENT_USER, PROFILE_KEY, L"Profile",
+                       profile.c_str(), REG_SZ);
+  if (FAILED(HRESULT_FROM_WIN32(ret))) {
+    MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERR_WRITE_PROFILE,
+                          IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
+    return 1;
+  }
+  ret = SetRegKeyValue(HKEY_CURRENT_USER, PROFILE_KEY, L"Hant",
+                       (profile == L"hant" ? 1 : 0), REG_DWORD);
+  if (FAILED(HRESULT_FROM_WIN32(ret))) {
+    MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERR_WRITE_HANT,
+                          IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
+    return 1;
+  }
+
+  // Publish the new root only after all other required writes succeeded.
+  ret = SetRegKeyValue(HKEY_LOCAL_MACHINE, WEASEL_REG_KEY, L"WeaselRoot",
+                            rootDir.c_str(), REG_SZ);
+  if (FAILED(HRESULT_FROM_WIN32(ret))) {
+    MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERRWRITEWEASELROOT,
+                          IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
+    return 1;
+  }
+
+  return 0;
+}
+
 int install_ime_file(std::wstring& srcPath,
                      const std::wstring& ext,
                      const std::wstring& profile,
@@ -222,28 +257,43 @@ int install_ime_file(std::wstring& srcPath,
   GetSystemDirectoryW(path, _countof(path));
   std::wstring destPath = std::wstring(path) + L"\\weasel" + ext;
 
-  int retval = 0;
+  // Keep the 32-bit rollback path unambiguous even if reverting the native
+  // filesystem view fails. Registration still uses the usual System32 path.
+  std::wstring localPath = destPath;
+  if (is_wow64()) {
+    const UINT length = GetSystemWow64DirectoryW(path, _countof(path));
+    if (!length || length >= _countof(path))
+      return 1;
+    localPath = std::wstring(path) + L"\\weasel" + ext;
+  }
+  bool view_restored = true;
+  weasel::ComponentBatch local;
   // 复制 .dll/.ime 到系统目录
-  if (!copy_file(srcPath, destPath)) {
+  if (!local.Install(srcPath, localPath)) {
     MSG_NOT_SILENT_ID_CAP(silent, destPath.c_str(), IDS_STR_INSTALL_FAILED,
                           MB_ICONERROR | MB_OK);
     return 1;
   }
-  retval += func(destPath, true, false, false, profile, silent);
+  if (func(destPath, true, false, false, profile, silent))
+    return 1;
   if (is_wow64()) {
     PVOID OldValue = NULL;
-    // PW64DW64FR fnWow64DisableWow64FsRedirection =
-    // (PW64DW64FR)GetProcAddress(GetModuleHandle(_T("kernel32.dll")),
-    // "Wow64DisableWow64FsRedirection"); PW64RW64FR
-    // fnWow64RevertWow64FsRedirection =
-    // (PW64RW64FR)GetProcAddress(GetModuleHandle(_T("kernel32.dll")),
-    // "Wow64RevertWow64FsRedirection");
     if (Wow64DisableWow64FsRedirection(&OldValue) == FALSE) {
       MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERRCANCELFSREDIRECT,
                             IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
       return 1;
     }
 
+    struct RestoreView {
+      PVOID previous;
+      bool& restored;
+      ~RestoreView() {
+        restored = Wow64RevertWow64FsRedirection(previous) != FALSE;
+        if (!restored)
+          OutputDebugStringW(L"Weasel: failed to restore WOW64 view\n");
+      }
+    } restore{OldValue, view_restored};
+    weasel::ComponentBatch native;
     if (is_arm64_machine()) {
       WCHAR sysarm32[MAX_PATH];
       if (get_wow_arm32_system_dir(sysarm32, _countof(sysarm32)) > 0) {
@@ -253,12 +303,13 @@ int install_ime_file(std::wstring& srcPath,
         ireplace_last(srcPathARM32, ext, L"ARM" + ext);
 
         std::wstring destPathARM32 = std::wstring(sysarm32) + L"\\weasel" + ext;
-        if (!copy_file(srcPathARM32, destPathARM32)) {
+        if (!native.Install(srcPathARM32, destPathARM32)) {
           MSG_NOT_SILENT_ID_CAP(silent, destPathARM32.c_str(),
                                 IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
           return 1;
         }
-        retval += func(destPathARM32, true, true, true, profile, silent);
+        if (func(destPathARM32, true, true, true, profile, silent))
+          return 1;
       }
 
       // Then install the ARM64 (and x64) version.
@@ -271,7 +322,7 @@ int install_ime_file(std::wstring& srcPath,
       std::wstring destPathX64 = destPath;
       ireplace_last(srcPathX64, ext, L"x64" + ext);
       ireplace_last(destPathX64, ext, L"x64" + ext);
-      if (!copy_file(srcPathX64, destPathX64)) {
+      if (!native.Install(srcPathX64, destPathX64)) {
         MSG_NOT_SILENT_ID_CAP(silent, destPathX64.c_str(),
                               IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
         return 1;
@@ -281,7 +332,7 @@ int install_ime_file(std::wstring& srcPath,
       std::wstring destPathARM64 = destPath;
       ireplace_last(srcPathARM64, ext, L"ARM64" + ext);
       ireplace_last(destPathARM64, ext, L"ARM64" + ext);
-      if (!copy_file(srcPathARM64, destPathARM64)) {
+      if (!native.Install(srcPathARM64, destPathARM64)) {
         MSG_NOT_SILENT_ID_CAP(silent, destPathARM64.c_str(),
                               IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
         return 1;
@@ -294,19 +345,21 @@ int install_ime_file(std::wstring& srcPath,
       ireplace_last(srcPath, ext, L"x64" + ext);
     }
 
-    if (!copy_file(srcPath, destPath)) {
+    if (!native.Install(srcPath, destPath)) {
       MSG_NOT_SILENT_ID_CAP(silent, destPath.c_str(), IDS_STR_INSTALL_FAILED,
                             MB_ICONERROR | MB_OK);
       return 1;
     }
-    retval += func(destPath, true, true, false, profile, silent);
-    if (Wow64RevertWow64FsRedirection(OldValue) == FALSE) {
-      MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERRRECOVERFSREDIRECT,
-                            IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
+    if (func(destPath, true, true, false, profile, silent))
       return 1;
-    }
+    if (publish_install(srcPath, profile, silent))
+      return 1;
+    native.Commit();
+  } else if (publish_install(srcPath, profile, silent)) {
+    return 1;
   }
-  return retval;
+  local.Commit();
+  return view_restored ? 0 : 1;
 }
 
 int uninstall_ime_file(const std::wstring& ext,
@@ -451,63 +504,17 @@ int register_text_service(const std::wstring& tsf_path,
 
 int install(const std::wstring& profile, bool silent) {
   std::wstring ime_src_path;
-  int retval = 0;
-
-  retval += install_ime_file(ime_src_path, L".dll", profile, silent,
-                             &register_text_service);
-
-  // 写注册表
-  WCHAR drive[_MAX_DRIVE];
-  WCHAR dir[_MAX_DIR];
-  _wsplitpath_s(ime_src_path.c_str(), drive, _countof(drive), dir,
-                _countof(dir), NULL, 0, NULL, 0);
-  std::wstring rootDir = std::wstring(drive) + dir;
-  rootDir.pop_back();
-  auto ret = SetRegKeyValue(HKEY_LOCAL_MACHINE, WEASEL_REG_KEY, L"WeaselRoot",
-                            rootDir.c_str(), REG_SZ);
-  if (FAILED(HRESULT_FROM_WIN32(ret))) {
-    MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERRWRITEWEASELROOT,
-                          IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
+  if (install_ime_file(ime_src_path, L".dll", profile, silent,
+                       &register_text_service) != 0)
     return 1;
-  }
 
-  const std::wstring executable = L"WeaselServer.exe";
-  ret = SetRegKeyValue(HKEY_LOCAL_MACHINE, WEASEL_REG_KEY, L"ServerExecutable",
-                       executable.c_str(), REG_SZ);
-  if (FAILED(HRESULT_FROM_WIN32(ret))) {
-    MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERRREGIMEWRITESVREXE,
-                          IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
-    return 1;
-  }
-
-  // persist the installing profile so that uninstall removes the right one
-  const WCHAR PROFILE_KEY[] = L"Software\\Rime\\Weasel";
-  ret = SetRegKeyValue(HKEY_CURRENT_USER, PROFILE_KEY, L"Profile",
-                       profile.c_str(), REG_SZ);
-  if (FAILED(HRESULT_FROM_WIN32(ret))) {
-    MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERR_WRITE_PROFILE,
-                          IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
-    return 1;
-  }
-  ret = SetRegKeyValue(HKEY_CURRENT_USER, PROFILE_KEY, L"Hant",
-                       (profile == L"hant" ? 1 : 0), REG_DWORD);
-  if (FAILED(HRESULT_FROM_WIN32(ret))) {
-    MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERR_WRITE_HANT,
-                          IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
-    return 1;
-  }
-
-  if (retval == 0) {
-    const auto language_result = update_user_language_profile(profile, false);
-    if (language_result == user_language_profile_result::language_not_found) {
-      MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_LANGUAGE_NOT_FOUND,
-                            IDS_STR_INSTALL_SUCCESS_CAP,
-                            MB_ICONWARNING | MB_OK);
-    } else if (language_result == user_language_profile_result::failed) {
-      MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_LANGUAGE_PROFILE_FAILED,
-                            IDS_STR_INSTALL_SUCCESS_CAP,
-                            MB_ICONWARNING | MB_OK);
-    }
+  const auto language_result = update_user_language_profile(profile, false);
+  if (language_result == user_language_profile_result::language_not_found) {
+    MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_LANGUAGE_NOT_FOUND,
+                          IDS_STR_INSTALL_SUCCESS_CAP, MB_ICONWARNING | MB_OK);
+  } else if (language_result == user_language_profile_result::failed) {
+    MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_LANGUAGE_PROFILE_FAILED,
+                          IDS_STR_INSTALL_SUCCESS_CAP, MB_ICONWARNING | MB_OK);
   }
 
   // https://learn.microsoft.com/zh-cn/windows/win32/wer/collecting-user-mode-dumps
@@ -524,9 +531,6 @@ int install(const std::wstring& profile, bool silent) {
   // maximium dump count 10
   SetRegKeyValue(HKEY_LOCAL_MACHINE, WEASEL_WER_KEY, L"DumpCount", 10,
                  REG_DWORD, true);
-
-  if (retval)
-    return 1;
 
   MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_INSTALL_SUCCESS_INFO,
                         IDS_STR_INSTALL_SUCCESS_CAP,

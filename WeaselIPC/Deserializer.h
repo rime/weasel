@@ -1,19 +1,30 @@
 #pragma once
 #include <ResponseParser.h>
+#include <boost/archive/text_wiarchive.hpp>
 #include <functional>
+#include <sstream>
+#include <utility>
 
 namespace weasel {
 
-template <typename T>
-void TryDeserialize(boost::archive::text_wiarchive& ia, T& t) {
+// Decode into a temporary: a failed archive may already have changed fields.
+// Include the archive header in the try block and reject unread fields.
+template <typename Wire, typename Target>
+bool TryDeserialize(const std::wstring& value, Target& destination) {
   try {
-    ia >> t;
-  } catch (const boost::archive::archive_exception& e) {
-    const std::string msg =
-        std::string("boost::archive::archive_exception: ") + e.what();
-    MessageBoxA(NULL, msg.c_str(), "IPC exception", MB_OK | MB_ICONERROR);
+    std::wistringstream stream(value);
+    boost::archive::text_wiarchive archive(stream);
+    Wire candidate;
+    archive >> candidate;
+    if (!(stream >> std::ws).eof())
+      return false;
+    destination = std::move(candidate);
+    return true;
+  } catch (const boost::archive::archive_exception&) {
+    return false;
   }
 }
+
 class Deserializer {
  public:
   typedef std::vector<std::wstring> KeyType;

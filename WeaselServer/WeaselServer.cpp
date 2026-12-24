@@ -3,6 +3,8 @@
 //	WTL MessageLoop 封装了消息循环. 实现了 getmessage/dispatchmessage....
 
 #include "stdafx.h"
+#include "StartupShortcut.h"
+#include "ServerReadiness.h"
 #include "resource.h"
 #include "WeaselService.h"
 #include <WeaselIPC.h>
@@ -22,6 +24,31 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
                      HINSTANCE /*hPrevInstance*/,
                      LPTSTR lpstrCmdLine,
                      int nCmdShow) {
+  // Never enter the normal server restart path during upgrade checks.
+  if (!wcscmp(L"/check-ready", lpstrCmdLine))
+    return weasel::WaitForServer(WEASEL_IPC_WINDOW, weasel::GetPipeName(),
+                                 30000)
+               ? 0
+               : 2;
+  constexpr wchar_t check[] = L"/check-previous:";
+  if (!wcsncmp(lpstrCmdLine, check, _countof(check) - 1)) {
+    const auto image = lpstrCmdLine + _countof(check) - 1;
+    return weasel::WaitForServer(WEASEL_IPC_WINDOW, weasel::GetPipeName(),
+                                 15000, image)
+               ? 0
+               : 2;
+  }
+  const bool backup = !wcscmp(L"/backup-startup-link", lpstrCmdLine);
+  if (backup || !wcscmp(L"/check-startup-link", lpstrCmdLine)) {
+    if (FAILED(CoInitialize(nullptr)))
+      return 2;
+    const bool ok = weasel::HandleUserStartupServer(backup);
+    CoUninitialize();
+    if (backup)
+      return ok ? 0 : 2;
+    return ok ? 1 : 0;
+  }
+
   LoadWeaselLogLevelFromRegistry();
   LANGID langId = get_language_id();
   SetThreadUILanguage(langId);
@@ -87,8 +114,8 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
 
   // command line option /q stops the running server
   bool quit = !wcscmp(L"/q", lpstrCmdLine) || !wcscmp(L"/quit", lpstrCmdLine);
-  // restart if already running
-  {
+  // During an upgrade never evict a server that raced the installer.
+  if (wcscmp(L"/upgrade-start", lpstrCmdLine)) {
     weasel::Client client;
     if (client.Connect())  // try to connect to running server
     {

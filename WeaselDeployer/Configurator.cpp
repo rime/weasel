@@ -172,13 +172,14 @@ int Configurator::UpdateWorkspace(bool report_errors) {
     client.StartMaintenance();
   }
 
-  {
-    RimeApi* rime = rime_get_api();
-    // initialize default config, preset schemas
-    rime->deploy();
-    // initialize weasel config
-    rime->deploy_config_file("weasel.yaml", "config_version");
-  }
+  RimeApi* rime = rime_get_api();
+  const bool workspace_ok = rime->deploy();
+  const bool config_ok =
+      rime->deploy_config_file("weasel.yaml", "config_version");
+  if (!workspace_ok)
+    LOG(ERROR) << "Workspace deployment failed.";
+  if (!config_ok)
+    LOG(ERROR) << "Weasel configuration deployment failed.";
 
   CloseHandle(hMutex);  // should be closed before resuming service.
 
@@ -186,7 +187,7 @@ int Configurator::UpdateWorkspace(bool report_errors) {
     LOG(INFO) << "Resuming service.";
     client.EndMaintenance();
   }
-  return 0;
+  return workspace_ok && config_ok ? 0 : 1;
 }
 
 int Configurator::DictManagement() {
