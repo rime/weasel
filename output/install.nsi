@@ -75,6 +75,7 @@ LangString LNKFORUNINSTALL ${LANG_TRADCHINESE} "卸載小狼毫"
 LangString CONFIRMATION ${LANG_TRADCHINESE} "安裝前，請先卸載舊版本的小狼毫。$\n$\n按下「確定」移除舊版本，按下「取消」放棄本次安裝。"
 LangString SYSTEMVERSIONNOTOK ${LANG_TRADCHINESE} "您的系统不被支持，最低系統要求:Windows 8.1!"
 LangString AUTOCHKUPDATE ${LANG_TRADCHINESE} "自動檢查版本更新？"
+LangString WARNSTARTUPLINK ${LANG_TRADCHINESE} "目前使用者的啟動資料夾有指向其他小狼毫安裝目錄的 WeaselServer.lnk。登入時它可能取代新版服務。請在「執行」中開啟 shell:startup，確認後移出舊捷徑。"
 
 !insertmacro MUI_LANGUAGE "SimpChinese"
 LangString DISPLAYNAME ${LANG_SIMPCHINESE} "小狼毫输入法"
@@ -92,6 +93,7 @@ LangString LNKFORUNINSTALL ${LANG_SIMPCHINESE} "卸载小狼毫"
 LangString CONFIRMATION ${LANG_SIMPCHINESE} '安装前，请先卸载旧版本的小狼毫。$\n$\n点击 "确定" 移除旧版本，或点击 "取消" 放弃本次安装。'
 LangString SYSTEMVERSIONNOTOK ${LANG_SIMPCHINESE} "您的系統不被支持，最低系统要求:Windows 8.1!"
 LangString AUTOCHKUPDATE ${LANG_SIMPCHINESE} "自动检查版本更新？"
+LangString WARNSTARTUPLINK ${LANG_SIMPCHINESE} "当前用户的启动文件夹中有指向其他小狼毫安装目录的 WeaselServer.lnk。登录时它可能替换新版服务。请在「运行」中打开 shell:startup，确认后移走旧快捷方式。"
 
 !insertmacro MUI_LANGUAGE "English"
 LangString DISPLAYNAME ${LANG_ENGLISH} "Weasel"
@@ -109,6 +111,7 @@ LangString LNKFORUNINSTALL ${LANG_ENGLISH} "Uninstall Weasel"
 LangString CONFIRMATION ${LANG_ENGLISH} "Before installation, please uninstall the old version of Weasel.$\n$\nPress 'OK' to remove the old version, or 'Cancel' to abort installation."
 LangString SYSTEMVERSIONNOTOK ${LANG_ENGLISH} "Your system not supported, minimium system required: Windows 8.1!"
 LangString AUTOCHKUPDATE ${LANG_ENGLISH} "Automatically check for updates?"
+LangString WARNSTARTUPLINK ${LANG_ENGLISH} "Your Startup folder contains a WeaselServer.lnk pointing to another Weasel installation. It may replace the new service at sign-in. Open shell:startup from Run and move the old shortcut out after verifying it."
 
 ;--------------------------------
 
@@ -338,6 +341,17 @@ program_files:
   ; Start WeaselServer
   Exec "$INSTDIR\WeaselServer.exe"
 
+  ; A user Startup shortcut can replace the new server at next sign-in.
+  ClearErrors
+  ExecWait '"$INSTDIR\WeaselSetup.exe" /check-startup-link' $R2
+  ${IfNot} ${Errors}
+  ${AndIf} $R2 == 1
+    DetailPrint "$(WARNSTARTUPLINK)"
+    IfSilent startup_check_done
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(WARNSTARTUPLINK)"
+  ${EndIf}
+
+  startup_check_done:
   ; option CheckForUpdates
   IfSilent DisableAutoCheckUpdate
   MessageBox MB_YESNO|MB_ICONINFORMATION "$(AUTOCHKUPDATE)" IDYES EnableAutoCheckUpdate

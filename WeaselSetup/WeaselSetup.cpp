@@ -8,6 +8,7 @@
 #include <thread>
 
 #include "InstallOptionsDlg.h"
+#include "StartupShortcut.h"
 
 #include <ShellScalingApi.h>
 #pragma comment(lib, "Shcore.lib")
@@ -164,6 +165,18 @@ LPCTSTR GetParamByPrefix(LPCTSTR lpCmdLine, LPCTSTR prefix) {
 }
 
 static int Run(LPTSTR lpCmdLine) {
+  if (!wcscmp(L"/check-startup-link", lpCmdLine)) {
+    wchar_t startup[MAX_PATH] = {};
+    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_STARTUP, nullptr, SHGFP_TYPE_CURRENT,
+                                startup)))
+      return 0;
+    return weasel::HasOtherStartupServer(
+               std::filesystem::path(startup) / L"WeaselServer.lnk",
+               std::filesystem::path(install_dir()) / L"WeaselServer.exe")
+               ? 1
+               : 0;
+  }
+
   constexpr bool silent = true;
   // parameter /? or /help to show commandline args
   if (!wcscmp(L"/?", lpCmdLine) || !wcscmp(L"/help", lpCmdLine)) {
