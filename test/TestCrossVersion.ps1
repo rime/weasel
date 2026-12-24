@@ -1,5 +1,5 @@
 param([Parameter(Mandatory)][string]$Installer,
-      [ValidateSet('0.17.4','0.18.0','chain','locked','rollback','shortcut')][string]$Scenario)
+      [ValidateSet('0.17.4','0.18.0','chain','locked','rollback','shortcut','history','collision')][string]$Scenario)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
     $env:GITHUB_REPOSITORY -ne 'abcde1239/weasel' -or ![Environment]::Is64BitProcess) {
@@ -34,7 +34,8 @@ if (Test-Path $reg) {throw 'Expected clean machine'}
 $lang = New-WinUserLanguageList 'zh-CN'
 $lang.Add('en-US')
 Set-WinUserLanguageList $lang -Force
-$versions = switch ($Scenario) {'chain' {'0.17.4';'0.18.0'} '0.18.0' {'0.18.0'} default {'0.17.4'}}
+$history = $Scenario -in 'history','collision'
+$versions = switch ($Scenario) {{$_ -in 'chain','history','collision'} {'0.17.4';'0.18.0'} '0.18.0' {'0.18.0'} default {'0.17.4'}}
 foreach ($v in $versions) {
   $name = "weasel-$v.0-installer.exe"
   $file = Join-Path $env:RUNNER_TEMP $name
@@ -44,6 +45,11 @@ foreach ($v in $versions) {
   $old = Get-ItemPropertyValue $reg WeaselRoot
   if ((Split-Path $old -Leaf) -ne "weasel-$v") { throw "Wrong prior version: $old" }
   Assert-Server $old
+  if ($history -and $v -eq '0.17.4') {
+    $legacy = $old
+    $saved = Join-Path $env:RUNNER_TEMP 'saved174'
+    Copy-Item -LiteralPath $legacy -Destination $saved -Recurse
+  }
 }
 $user = Join-Path $env:APPDATA Rime
 if (!(Test-Path $user)) {throw 'Missing profile'}
@@ -52,10 +58,20 @@ $words = Join-Path $user custom_phrase.txt
 Set-Content $theme 'patch: {"style/font_point": 19}' -Encoding ASCII
 Set-Content $words "weaseltest`tweaseltest`t100" -Encoding ASCII
 $before = (Get-FileHash @($theme,$words)).Hash -join ':'
-if ($Scenario -eq 'shortcut') {
+if ($history -or $Scenario -eq 'shortcut') {
+  $target = $old
+  if ($history) {
+    # Restore files only: 0.18.0 remains the registered, running version.
+    New-Item -ItemType Directory -Path $legacy -Force | Out-Null
+    Copy-Item "$saved\*" $legacy -Recurse -Force
+    $target = $legacy
+    $backup = Join-Path $env:LOCALAPPDATA 'WeaselServer.lnk.bak'
+    if (Test-Path $backup) {throw 'Unexpected existing backup'}
+    if ($Scenario -eq 'collision') {Set-Content $backup 'keep' -Encoding ASCII}
+  }
   $link = Join-Path ([Environment]::GetFolderPath('Startup')) WeaselServer.lnk
   $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
-  $lnk.TargetPath = "$old\WeaselServer.exe"
+  $lnk.TargetPath = "$target\WeaselServer.exe"
   $lnk.Save()
   $linkHash = (Get-FileHash $link).Hash
 }
@@ -72,7 +88,8 @@ if ($Scenario -eq 'locked') {
   $mapped = [ImageMap]::LoadLibraryEx("$env:windir\System32\weasel.dll",[IntPtr]::Zero,1)
   if ($mapped -eq [IntPtr]::Zero) { throw 'Mapping failed' }
 }
-try { Invoke-Checked $Installer '/S' } finally { if ($mapped) {[void][ImageMap]::FreeLibrary($mapped)} }
+$expectedExit = if ($Scenario -eq 'collision') {4} else {0}
+try { Invoke-Checked $Installer '/S' $expectedExit } finally { if ($mapped) {[void][ImageMap]::FreeLibrary($mapped)} }
 $new = Get-ItemPropertyValue $reg WeaselRoot
 if ((Split-Path $new -Leaf) -ne 'weasel-0.18.1') {throw 'Wrong target version'}
 Assert-Server $new
@@ -83,6 +100,23 @@ foreach ($pair in @(@('System32','weaselx64.dll'),@('SysWOW64','weasel.dll'))) {
 }
 if (Test-Path "$old\WeaselServer.exe") {throw 'Old registered server still launchable'}
 if ($Scenario -eq 'shortcut' -and (Get-FileHash $link).Hash -ne $linkHash) {throw 'Silent install moved or changed link'}
+if ($history) {
+  if ($Scenario -eq 'collision') {
+    if ((Get-Content $backup -Raw).Trim() -ne 'keep' -or (Get-FileHash $link).Hash -ne $linkHash) {throw 'Backup collision lost data'}
+  } else {
+    if ((Test-Path $link) -or (Get-FileHash $backup).Hash -ne $linkHash) {throw 'Missing reversible backup'}
+  }
+  $oldExe = "$legacy\WeaselServer.exe"
+  if ((Get-FileHash $oldExe).Hash -ne (Get-FileHash "$saved\WeaselServer.exe").Hash) {throw 'Historical executable changed'}
+  $owner = Get-Process WeaselServer
+  # Launch the actual historical binary, even when its link was moved.
+  Invoke-Checked $oldExe ''
+  $owner.Refresh()
+  if ($owner.HasExited) {throw 'Old launcher replaced the new server'}
+  Assert-Server $new
+  Invoke-Checked "$new\WeaselServer.exe" '/check-ready'
+  Write-Host "Historical launcher exited; original PID $($owner.Id) still ready."
+}
 if (((Get-FileHash @($theme,$words)).Hash -join ':') -ne $before) { throw 'Changed user files' }
 if (!(Select-String -LiteralPath "$user\build\weasel.yaml" -Pattern '^\s+font_point:\s+19\s*$' -Quiet)) {throw 'Style not deployed'}
 Invoke-Checked "$new\uninstall.exe" '/S'

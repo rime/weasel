@@ -1,7 +1,7 @@
 name: Windows upgrade acceptance
 on:
   push:
-    branches: [test/windows-upgrade-acceptance]
+    branches: [test/windows-upgrade-acceptance, test/windows-upgrade-history]
 permissions:
   contents: read
 concurrency:
@@ -126,7 +126,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [clean, '0.17.4', '0.18.0', chain, locked, rollback, shortcut]
+        scenario: [clean, '0.17.4', '0.18.0', chain, locked, rollback, shortcut, history, collision]
     steps:
       - uses: actions/checkout@v5
         with:

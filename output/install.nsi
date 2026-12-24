@@ -604,23 +604,6 @@ Section "Weasel"
   ${EndIf}
   ; Commit point: cleanup must never undo a working installation.
   StrCpy $Switching 0
-  ; Use the installed server's native Shell Link view. Never change a
-  ; startup entry unattended or without an explicit affirmative answer.
-  ClearErrors
-  ExecWait '"$INSTDIR\WeaselServer.exe" /check-startup-link' $R3
-  ${IfNot} ${Errors}
-  ${AndIf} $R3 == 1
-    DetailPrint "$(BACKUPLINK)"
-    IfSilent startup_done
-    MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION "$(BACKUPLINK)" IDNO startup_done
-    ClearErrors
-    ExecWait '"$INSTDIR\WeaselServer.exe" /backup-startup-link' $R3
-    ${If} ${Errors}
-    ${OrIf} $R3 != 0
-      MessageBox MB_OK|MB_ICONEXCLAMATION "$(BACKUPFAILED)" /SD IDOK
-    ${EndIf}
-  ${EndIf}
-  startup_done:
   ; option CheckForUpdates
   IfSilent DisableAutoCheckUpdate
   MessageBox MB_YESNO|MB_ICONINFORMATION "$(AUTOCHKUPDATE)" IDYES EnableAutoCheckUpdate
@@ -641,11 +624,31 @@ Section "Weasel"
       IfErrors cleanup_failed
     ${EndIf}
   ${EndIf}
-  Goto installed
+  Goto check_remaining_link
 cleanup_failed:
   DetailPrint "$(CLEANUPFAILED) $PreviousRoot"
   MessageBox MB_OK|MB_ICONEXCLAMATION "$(CLEANUPFAILED) $PreviousRoot" /SD IDOK
   SetErrorLevel 4
+check_remaining_link:
+  ; Only a still-live older sibling can race the installed server. Keep
+  ; dangling links intact. Silent backup never overwrites a prior backup.
+  ClearErrors
+  ExecWait '"$INSTDIR\WeaselServer.exe" /check-startup-link' $R3
+  ${IfNot} ${Errors}
+  ${AndIf} $R3 == 1
+    DetailPrint "$(BACKUPLINK)"
+    IfSilent backup_link
+    MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION "$(BACKUPLINK)" IDNO startup_done
+  backup_link:
+    ClearErrors
+    ExecWait '"$INSTDIR\WeaselServer.exe" /backup-startup-link' $R3
+    ${If} ${Errors}
+    ${OrIf} $R3 != 0
+      MessageBox MB_OK|MB_ICONEXCLAMATION "$(BACKUPFAILED)" /SD IDOK
+      SetErrorLevel 4
+    ${EndIf}
+  ${EndIf}
+  startup_done:
   Goto installed
 upgrade_failed:
   ${If} $Switching == 1
