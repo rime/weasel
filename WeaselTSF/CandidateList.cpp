@@ -208,6 +208,9 @@ void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
   /// In UWP, candidate window will only be shown
   /// if it is owned by active view window
   //_UpdateOwner();
+  // The host may have already ended the TSF composition before this update.
+  if (!status.composing)
+    EndUI();
   _ui->Update(ctx, status);
   if (_uiStarted)
     _UpdateUIElement();
