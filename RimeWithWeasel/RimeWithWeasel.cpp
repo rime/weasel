@@ -411,6 +411,7 @@ void RimeWithWeaselHandler::OnNotify(void* context_object,
 
 void RimeWithWeaselHandler::_ReadClientInfo(WeaselSessionId ipc_id,
                                             LPWSTR buffer) {
+  SessionStatus& session_status = get_session_status(ipc_id);
   std::string app_name;
   // parse request text
   wbufferstream bs(buffer, WEASEL_IPC_BUFFER_LENGTH);
@@ -422,6 +423,7 @@ void RimeWithWeaselHandler::_ReadClientInfo(WeaselSessionId ipc_id,
     // file ends
     if (line == L".")
       break;
+    session_status.style_protocol.ReadClientInfo(line);
     const std::wstring kClientAppKey = L"session.client_app=";
     if (starts_with(line, kClientAppKey)) {
       std::wstring lwr = line;
@@ -429,7 +431,6 @@ void RimeWithWeaselHandler::_ReadClientInfo(WeaselSessionId ipc_id,
       app_name = wtou8(lwr.substr(kClientAppKey.length()));
     }
   }
-  SessionStatus& session_status = get_session_status(ipc_id);
   RimeSessionId session_id = session_status.session_id;
   // set app specific options
   if (!app_name.empty()) {
@@ -810,7 +811,13 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
         return std::to_wstring(utf8towcslen(u8str, len));
       };
       actions.push_back("ctx");
-      switch (session_status.style.preedit_type) {
+      // In the 0.17.4 layout the normal preedit color overlaps a boolean.
+      // Use the readable highlighted pair for the entire panel preedit,
+      // without changing the caret or the host's inline selection.
+      const bool legacy_panel = !session_status.style_protocol.accepts_v2 &&
+                                !session_status.style.inline_preedit;
+      switch (legacy_panel ? UIStyle::COMPOSITION
+                           : session_status.style.preedit_type) {
         case UIStyle::PREVIEW: {
           if (ctx.commit_text_preview) {
             const char* first_utf8 = ctx.commit_text_preview;
@@ -835,11 +842,12 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
           body.append(L"ctx.preedit=")
               .append(escape_string(u8tow(preedit)))
               .append(L"\n");
-          if (start <= end) {
+          if (legacy_panel || start <= end) {
             body.append(L"ctx.preedit.cursor=")
-                .append(u8towstring(preedit, start))
+                .append(u8towstring(preedit, legacy_panel ? 0 : start))
                 .append(L",")
-                .append(u8towstring(preedit, end))
+                .append(u8towstring(
+                    preedit, legacy_panel ? ctx.composition.length : end))
                 .append(L",")
                 .append(u8towstring(preedit, cursor))
                 .append(L"\n");
@@ -909,15 +917,14 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
       .append(std::to_wstring((int)session_status.style.inline_preedit))
       .append(L"\n");
 
-  // style
   if (!session_status.__synced) {
-    std::wstringstream ss;
-    boost::archive::text_woarchive oa(ss);
-    oa << session_status.style;
-
-    actions.push_back("style");
-    body.append(L"style=").append(ss.str()).append(L"\n");
-    session_status.__synced = true;
+    session_status.style_protocol.AppendStyle(
+        actions, body, session_status.style, [](const UIStyle& style) {
+          std::wstringstream ss;
+          boost::archive::text_woarchive oa(ss);
+          oa << style;
+          return ss.str();
+        });
   }
 
   // summarize: send header first to avoid vector head-insert cost
@@ -940,6 +947,7 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
   body.append(L".\n");
   if (!eat(body))
     return false;
+  session_status.__synced = true;
 
   return true;
 }

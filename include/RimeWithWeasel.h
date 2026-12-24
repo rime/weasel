@@ -1,6 +1,7 @@
 #pragma once
 #include <WeaselIPC.h>
 #include <WeaselUI.h>
+#include <WeaselStyleProtocol.h>
 #include <map>
 #include <string>
 #include <mutex>
@@ -29,6 +30,7 @@ struct SessionStatus {
   weasel::UIStyle style;
   RimeStatus status;
   bool __synced;
+  weasel::StyleProtocol style_protocol;
   RimeSessionId session_id;
 };
 typedef std::map<DWORD, SessionStatus> SessionStatusMap;
