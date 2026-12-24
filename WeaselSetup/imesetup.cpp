@@ -227,7 +227,7 @@ static int publish_install(const std::wstring& ime_src_path,
 
   // Publish the new root only after all other required writes succeeded.
   ret = SetRegKeyValue(HKEY_LOCAL_MACHINE, WEASEL_REG_KEY, L"WeaselRoot",
-                            rootDir.c_str(), REG_SZ);
+                       rootDir.c_str(), REG_SZ);
   if (FAILED(HRESULT_FROM_WIN32(ret))) {
     MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERRWRITEWEASELROOT,
                           IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);

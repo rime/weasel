@@ -116,6 +116,18 @@ if ($history) {
   Assert-Server $new
   Invoke-Checked "$new\WeaselServer.exe" '/check-ready'
   Write-Host "Historical launcher exited; original PID $($owner.Id) still ready."
+  if ($Scenario -eq 'collision') {
+    # Simulate the opposite sign-in order using the preserved Startup link.
+    Invoke-Checked "$new\WeaselServer.exe" '/quit'
+    if (!$owner.WaitForExit(15000)) {throw 'Same-version quit was blocked'}
+    Start-Process -FilePath $link
+    Assert-Server $legacy
+    Invoke-Checked "$new\WeaselServer.exe" "/check-previous:$oldExe"
+    Start-Process -FilePath "$new\WeaselServer.exe"
+    Assert-Server $new
+    Invoke-Checked "$new\WeaselServer.exe" '/check-ready'
+    Write-Host 'New launcher reclaimed the endpoint after the old Startup link ran first.'
+  }
 }
 if (((Get-FileHash @($theme,$words)).Hash -join ':') -ne $before) { throw 'Changed user files' }
 if (!(Select-String -LiteralPath "$user\build\weasel.yaml" -Pattern '^\s+font_point:\s+19\s*$' -Quiet)) {throw 'Style not deployed'}
