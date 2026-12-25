@@ -202,6 +202,77 @@ try {
     }
   }
 }
+function Stop-WeaselServer {
+  param ([string[]]$paths)
+  $servers = @(Get-Process WeaselServer -ErrorAction SilentlyContinue | Where-Object { $_.Path -in $paths })
+  if ($servers) {
+    Stop-Process -InputObject $servers -Force -ErrorAction Stop
+    Wait-Process -InputObject $servers -Timeout 5 -ErrorAction Stop
+  }
+}
+
+if ($os -eq "Windows" -and $build_variant -eq "msvc" -and $use -eq "weasel") {
+  if (!$cmdOk) { throw "7z is required to update Weasel." }
+  $asset = $response.assets | Where-Object { $_.browser_download_url -match ($pattern + '$') } | Select-Object -First 1
+  if (!$asset) { throw "No librime package is available for the installed Weasel architecture ($weaselArch)." }
+
+  $staging = Join-Path ([System.IO.Path]::GetTempPath()) ("weasel-rime-" + [guid]::NewGuid())
+  $null = New-Item -ItemType Directory -Path $staging -ErrorAction Stop
+  $updateLock = $null
+  $ownsLock = $false
+  try {
+    $url = $asset.browser_download_url
+    $archive = Join-Path $staging ([System.IO.Path]::GetFileName($url))
+    if ($url_pat -and $url_replace) {
+      $url = $url -replace $url_pat, $url_replace
+    }
+    $downloadParams = @{ Uri = $url; OutFile = $archive; ErrorAction = "Stop" }
+    if ($proxy) {
+      $downloadParams.Proxy = $proxy
+      $downloadParams.ProxyCredential = $webRequestParams.ProxyCredential
+    }
+    Write-Host "⏳ Downloading $(Split-Path -Leaf $archive)..."
+    Invoke-WebRequest @downloadParams
+    7z x $archive "-o$staging" -y > $null
+    if ($LASTEXITCODE -ne 0) { throw "Could not extract the librime package (7z exit code $LASTEXITCODE)." }
+
+    $dll = Join-Path $staging "dist\lib\rime.dll"
+    $pdb = Join-Path $staging "dist\lib\rime.pdb"
+    if (!(Test-Path -LiteralPath $dll -PathType Leaf)) { throw "The librime package does not contain rime.dll." }
+
+    # Match the installer; serialize the final check and update, not the download.
+    $updateLock = [System.Threading.Mutex]::new($false, 'Global\Rime.Weasel.Update')
+    try {
+      $ownsLock = $updateLock.WaitOne(0)
+    } catch [System.Threading.AbandonedMutexException] {
+      $ownsLock = $true
+    }
+    if (!$ownsLock) {
+      throw "Another Weasel installation or update is in progress. Try again after it finishes."
+    }
+    $currentRoot = (Get-ItemProperty -Path $registryPath -ErrorAction Stop).'WeaselRoot'
+    if ($currentRoot -ne $weaselRoot -or (Get-WeaselArch $servercmd) -ne $weaselArch) {
+      throw "The Weasel installation changed during download. Run the update again."
+    }
+
+    Stop-WeaselServer $servercmd
+    try {
+      Copy-Item -LiteralPath $dll -Destination $weaselRoot -ErrorAction Stop
+      if (Test-Path -LiteralPath $pdb -PathType Leaf) {
+        Copy-Item -LiteralPath $pdb -Destination $weaselRoot -ErrorAction Stop
+      }
+    } finally {
+      Start-Process $servercmd -WorkingDirectory $weaselRoot -ErrorAction Stop
+    }
+    Write-Host "☑  Updated rime.dll for $weaselArch."
+  } finally {
+    if ($ownsLock) { $updateLock.ReleaseMutex() }
+    if ($updateLock) { $updateLock.Dispose() }
+    Remove-Item -LiteralPath $staging -Recurse -Force
+  }
+  SafeExit
+}
+
 # check if file already downloaded
 $ignore_urls = @()
 $files_current_dir = Get-ChildItem -Path . -Name
@@ -318,25 +389,12 @@ if ($null -ne $response.assets -and $response.assets.Count -gt 0) {
           Write-Host "☑  $(Split-Path $src -Leaf)\$subpath has been copied to $dest"
         }
       }
-      function KillWeaselServer {
-        $processName = "WeaselServer"
-        $process = Get-Process $processName -ErrorAction SilentlyContinue
-        while ($process) {
-          if ($process) {
-            Stop-Process -Name $processName -Force -ErrorAction SilentlyContinue
-          }
-          Start-Sleep -Seconds 0.5
-          $process = Get-Process $processName -ErrorAction SilentlyContinue
-          if (-not $process) {
-            Write-Host "☑  $processName has been killed"
-          }
-        }
-      }
       if ( $use -eq "dev"){
         if ((Test-Path ".\include") `
         -and (Test-Path ".\lib") -and (Test-Path ".\lib64") `
         -and (Test-Path ".\output\Win32")) {
-          KillWeaselServer
+          Stop-WeaselServer (("output\WeaselServer.exe", "output\Win32\WeaselServer.exe", "output\ARM64\WeaselServer.exe") |
+            ForEach-Object { Join-Path $PWD.Path $_ })
           Remove-Item include\rime_*.h -ErrorAction SilentlyContinue
           MyCopyItem -src $dir86 -subpath "dist\include\rime_*.h" -dest "include\"
           MyCopyItem -src $dir86 -subpath "dist\lib\rime.lib"     -dest "lib\"
@@ -356,30 +414,6 @@ if ($null -ne $response.assets -and $response.assets.Count -gt 0) {
           }
         } else {
           Write-Host "❌ current directory is not a weasel source directory"
-        }
-      } elseif ($use -eq "weasel") {
-        try {
-          KillWeaselServer
-          $processName = "WeaselServer"
-          $dirWeasel = switch ($weaselArch) {
-            "arm64" { $dirArm64 }
-            "x64" { $dir64 }
-            "x86" { $dir86 }
-          }
-          MyCopyItem -src $dirWeasel -subpath "dist\lib\rime.dll" -dest $weaselRoot
-          MyCopyItem -src $dirWeasel -subpath "dist\lib\rime.pdb" -dest $weaselRoot
-          Remove-Item -Path $dirWeasel -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue
-          Start-Process $servercmd -WorkingDirectory $weaselRoot
-          if ($(Get-Process $processName -ErrorAction SilentlyContinue)) {
-            Write-Host "☑  $processName has been started"
-          }
-        } catch [System.UnauthorizedAccessException] {
-          Write-Host "❗ $_ please run as Administrator!"
-          Start-Process $servercmd -WorkingDirectory $weaselRoot
-          Write-Host "☑  $processName started"
-          SafeExit
-        } catch {
-          Write-Host "❌ Error: $_"
         }
       }
     }
