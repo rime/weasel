@@ -67,6 +67,24 @@ build.bat boost data opencc
 build.bat weasel
 ```
 
+### Build with native ARM64 support
+
+Install the Visual Studio 2022 ARM64 C++ toolset, ARM64 ATL and MFC, and the Windows SDK.
+Fetch prebuilt `librime` binaries (including ARM64) with `get-rime.ps1 -use dev`, place ARM64 `WinSparkle.lib` in `libarm64\` and `WinSparkle.dll` in `output\ARM64\`, then run:
+
+```batch
+build.bat boost arm64
+build.bat arm64 installer
+```
+
+Or with xmake:
+
+```batch
+xbuild.bat arm64 installer
+```
+
+ARM64 backend binaries go to `output\ARM64\` and are bundled into the installer for native ARM64 Windows.
+
 ### Install and try it live
 
 ```batch

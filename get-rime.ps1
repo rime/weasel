@@ -74,9 +74,9 @@ if ($os -eq "Windows") {
     $build_variant = "msvc"
     $pattern = ""
     if ($use -eq "weasel") {
-      $pattern = "rime-" + $revision_pattern + "-" + $os + "-" + $build_variant + "-x(64|86)\.7z"
+      $pattern = "rime-" + $revision_pattern + "-" + $os + "-" + $build_variant + "-(x64|x86|arm64)\.7z"
     } else {
-      $pattern = "rime-(deps-)?" + $revision_pattern + "-" + $os + "-" + $build_variant + "-x(64|86)\.7z"
+      $pattern = "rime-(deps-)?" + $revision_pattern + "-" + $os + "-" + $build_variant + "-(x64|x86|arm64)\.7z"
     }
   } elseif ($build_variant -eq "mingw") {
     $pattern = "rime-" + $revision_pattern + "-" + $os + "-" + $build_variant + "\.tar.bz2"
@@ -91,6 +91,46 @@ if ($os -eq "Windows") {
 }
 if ($PSBoundParameters.ContainsKey("use") -and ($use -eq "weasel" -or $use -eq "dev")) {
   $extract = $true
+}
+
+function Get-WeaselArch {
+  param ([string]$path)
+  $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($path))
+  try {
+    if ($reader.BaseStream.Length -lt 0x40 -or $reader.ReadUInt16() -ne 0x5A4D) {
+      throw "Invalid PE header in '$path'."
+    }
+    $reader.BaseStream.Position = 0x3C
+    $peOffset = $reader.ReadInt32()
+    if ($peOffset -lt 0x40 -or $peOffset -gt ($reader.BaseStream.Length - 6)) {
+      throw "Invalid PE header in '$path'."
+    }
+    $reader.BaseStream.Position = $peOffset
+    if ($reader.ReadUInt32() -ne 0x00004550) {
+      throw "Invalid PE signature in '$path'."
+    }
+    $machine = $reader.ReadUInt16()
+    switch ($machine) {
+      0x014C { return "x86" }
+      0x8664 { return "x64" }
+      0xAA64 { return "arm64" }
+      default { throw ("Unsupported PE machine 0x{0:X4} in '{1}'." -f $machine, $path) }
+    }
+  } finally {
+    $reader.Dispose()
+  }
+}
+
+if ($os -eq "Windows" -and $use -eq "weasel") {
+  if ([Environment]::Is64BitOperatingSystem) {
+    $registryPath = "HKLM:\SOFTWARE\WOW6432Node\Rime\Weasel"
+  } else {
+    $registryPath = "HKLM:\SOFTWARE\Rime\Weasel"
+  }
+  $weaselRoot = (Get-ItemProperty -Path $registryPath -ErrorAction Stop).'WeaselRoot'
+  $servercmd = Join-Path -Path $weaselRoot -ChildPath "WeaselServer.exe"
+  $weaselArch = Get-WeaselArch $servercmd
+  $pattern = "rime-" + $revision_pattern + "-" + $os + "-" + $build_variant + "-" + $weaselArch + "\.7z"
 }
 # -Parallel require Powershell 7.0 or greater, default try to use it
 $parallel = ($PSVersionTable.PSVersion.Major -ge 7)
@@ -162,47 +202,77 @@ try {
     }
   }
 }
-# check 64 bit
-function Is64Bit {
-  function IsWin11OrGreater {
-    $osVersion = (Get-CimInstance Win32_OperatingSystem).Version
-    # Windows 11 的版本号从 10.0.22000.0 开始
-    if ([Version]$osVersion -ge [Version]"10.0.22000.0") {
-        return $true
-    } else {
-        return $false
-    }
-  }
-  $is64BitOs = [Environment]::Is64BitOperatingSystem
-  $processorArchitecture = (Get-CimInstance Win32_Processor).Architecture
-  switch ($processorArchitecture) {
-      9 { $arch = "x64" }
-      12 { $arch = "ARM64" }
-      Default { $arch = "其他" }
-  }
-  if (IsWin11OrGreater) {
-    if ($arch -eq "ARM64" -and $is64BitOs) { #ARM64
-      return $true
-    } elseif ($arch -eq "x64" -and $is64BitOs) {
-      return $true
-    } else {
-      return $false
-    }
-  } else {
-    if ($arch -eq "x64" -and $is64BitOs) {
-      return $true
-    } else {
-      return $false
-    }
+function Stop-WeaselServer {
+  param ([string[]]$paths)
+  $servers = @(Get-Process WeaselServer -ErrorAction SilentlyContinue | Where-Object { $_.Path -in $paths })
+  if ($servers) {
+    Stop-Process -InputObject $servers -Force -ErrorAction Stop
+    Wait-Process -InputObject $servers -Timeout 5 -ErrorAction Stop
   }
 }
-if ($os -eq "Windows" -and $use -eq "weasel") {
-  if (Is64Bit) {
-    $pattern = "rime-" + $revision_pattern + "-" + $os + "-" + $build_variant + "-x64\.7z"
-  } else {
-    $pattern = "rime-" + $revision_pattern + "-" + $os + "-" + $build_variant + "-x86\.7z"
+
+if ($os -eq "Windows" -and $build_variant -eq "msvc" -and $use -eq "weasel") {
+  if (!$cmdOk) { throw "7z is required to update Weasel." }
+  $asset = $response.assets | Where-Object { $_.browser_download_url -match ($pattern + '$') } | Select-Object -First 1
+  if (!$asset) { throw "No librime package is available for the installed Weasel architecture ($weaselArch)." }
+
+  $staging = Join-Path ([System.IO.Path]::GetTempPath()) ("weasel-rime-" + [guid]::NewGuid())
+  $null = New-Item -ItemType Directory -Path $staging -ErrorAction Stop
+  $updateLock = $null
+  $ownsLock = $false
+  try {
+    $url = $asset.browser_download_url
+    $archive = Join-Path $staging ([System.IO.Path]::GetFileName($url))
+    if ($url_pat -and $url_replace) {
+      $url = $url -replace $url_pat, $url_replace
+    }
+    $downloadParams = @{ Uri = $url; OutFile = $archive; ErrorAction = "Stop" }
+    if ($proxy) {
+      $downloadParams.Proxy = $proxy
+      $downloadParams.ProxyCredential = $webRequestParams.ProxyCredential
+    }
+    Write-Host "⏳ Downloading $(Split-Path -Leaf $archive)..."
+    Invoke-WebRequest @downloadParams
+    7z x $archive "-o$staging" -y > $null
+    if ($LASTEXITCODE -ne 0) { throw "Could not extract the librime package (7z exit code $LASTEXITCODE)." }
+
+    $dll = Join-Path $staging "dist\lib\rime.dll"
+    $pdb = Join-Path $staging "dist\lib\rime.pdb"
+    if (!(Test-Path -LiteralPath $dll -PathType Leaf)) { throw "The librime package does not contain rime.dll." }
+
+    # Match the installer; serialize the final check and update, not the download.
+    $updateLock = [System.Threading.Mutex]::new($false, 'Global\Rime.Weasel.Update')
+    try {
+      $ownsLock = $updateLock.WaitOne(0)
+    } catch [System.Threading.AbandonedMutexException] {
+      $ownsLock = $true
+    }
+    if (!$ownsLock) {
+      throw "Another Weasel installation or update is in progress. Try again after it finishes."
+    }
+    $currentRoot = (Get-ItemProperty -Path $registryPath -ErrorAction Stop).'WeaselRoot'
+    if ($currentRoot -ne $weaselRoot -or (Get-WeaselArch $servercmd) -ne $weaselArch) {
+      throw "The Weasel installation changed during download. Run the update again."
+    }
+
+    Stop-WeaselServer $servercmd
+    try {
+      Copy-Item -LiteralPath $dll -Destination $weaselRoot -ErrorAction Stop
+      if (Test-Path -LiteralPath $pdb -PathType Leaf) {
+        Copy-Item -LiteralPath $pdb -Destination $weaselRoot -ErrorAction Stop
+      }
+    } finally {
+      Start-Process $servercmd -WorkingDirectory $weaselRoot -ErrorAction Stop
+    }
+    Write-Host "☑  Updated rime.dll for $weaselArch."
+  } finally {
+    if ($ownsLock) { $updateLock.ReleaseMutex() }
+    if ($updateLock) { $updateLock.Dispose() }
+    Remove-Item -LiteralPath $staging -Recurse -Force
   }
+  SafeExit
 }
+
 # check if file already downloaded
 $ignore_urls = @()
 $files_current_dir = Get-ChildItem -Path . -Name
@@ -308,6 +378,7 @@ if ($null -ne $response.assets -and $response.assets.Count -gt 0) {
     if ($os -eq "Windows" -and $build_variant -eq "msvc") {
       $dir86 = Get-ChildItem -Path $("rime-"+$revision+"-*x86") -Directory
       $dir64 = Get-ChildItem -Path $("rime-"+$revision+"-*x64") -Directory
+      $dirArm64 = Get-ChildItem -Path $("rime-"+$revision+"-*arm64") -Directory
       function MyCopyItem {
         param ([string]$src, [string]$subpath, [string]$dest)
         if (-not (Test-Path -Path $dest)) {
@@ -318,25 +389,12 @@ if ($null -ne $response.assets -and $response.assets.Count -gt 0) {
           Write-Host "☑  $(Split-Path $src -Leaf)\$subpath has been copied to $dest"
         }
       }
-      function KillWeaselServer {
-        $processName = "WeaselServer"
-        $process = Get-Process $processName -ErrorAction SilentlyContinue
-        while ($process) {
-          if ($process) {
-            Stop-Process -Name $processName -Force -ErrorAction SilentlyContinue
-          }
-          Start-Sleep -Seconds 0.5
-          $process = Get-Process $processName -ErrorAction SilentlyContinue
-          if (-not $process) {
-            Write-Host "☑  $processName has been killed"
-          }
-        }
-      }
       if ( $use -eq "dev"){
         if ((Test-Path ".\include") `
         -and (Test-Path ".\lib") -and (Test-Path ".\lib64") `
         -and (Test-Path ".\output\Win32")) {
-          KillWeaselServer
+          Stop-WeaselServer (("output\WeaselServer.exe", "output\Win32\WeaselServer.exe", "output\ARM64\WeaselServer.exe") |
+            ForEach-Object { Join-Path $PWD.Path $_ })
           Remove-Item include\rime_*.h -ErrorAction SilentlyContinue
           MyCopyItem -src $dir86 -subpath "dist\include\rime_*.h" -dest "include\"
           MyCopyItem -src $dir86 -subpath "dist\lib\rime.lib"     -dest "lib\"
@@ -348,39 +406,14 @@ if ($null -ne $response.assets -and $response.assets.Count -gt 0) {
           MyCopyItem -src $dir64 -subpath "share\opencc\*.*"      -dest "output\data\opencc\"
           Remove-Item -Path $dir64 -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue
           Remove-Item -Path $dir86 -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue
+          if ($dirArm64) {
+            MyCopyItem -src $dirArm64 -subpath "dist\lib\rime.lib" -dest "libarm64\"
+            MyCopyItem -src $dirArm64 -subpath "dist\lib\rime.dll" -dest "output\ARM64\"
+            MyCopyItem -src $dirArm64 -subpath "dist\lib\rime.pdb" -dest "output\ARM64\"
+            Remove-Item -Path $dirArm64 -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue
+          }
         } else {
           Write-Host "❌ current directory is not a weasel source directory"
-        }
-      } elseif ($use -eq "weasel") {
-        if ([Environment]::Is64BitOperatingSystem) {
-          $registryPath = "HKLM:\SOFTWARE\WOW6432Node\Rime\Weasel"
-        } else {
-          $registryPath = "HKLM:\SOFTWARE\Rime\Weasel"
-        }
-        try {
-          $weaselRoot = (Get-ItemProperty -Path $registryPath -ErrorAction Stop).'WeaselRoot'
-          $servercmd = Join-Path -Path $weaselRoot -ChildPath "WeaselServer.exe"
-          KillWeaselServer
-          $processName = "WeaselServer"
-          $dllbit64 = Is64Bit
-          MyCopyItem -src $(if ($dllbit64) { $dir64 } else { $dir86 }) -subpath "dist\lib\rime.dll" -dest $weaselRoot
-          MyCopyItem -src $(if ($dllbit64) { $dir64 } else { $dir86 }) -subpath "dist\lib\rime.pdb" -dest $weaselRoot
-          if ($dllbit64) {
-            Remove-Item -Path $dir64 -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue
-          } else {
-            Remove-Item -Path $dir86 -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue
-          }
-          Start-Process $servercmd -WorkingDirectory $weaselRoot
-          if ($(Get-Process $processName -ErrorAction SilentlyContinue)) {
-            Write-Host "☑  $processName has been started"
-          }
-        } catch [System.UnauthorizedAccessException] {
-          Write-Host "❗ $_ please run as Administrator!"
-          Start-Process $servercmd -WorkingDirectory $weaselRoot
-          Write-Host "☑  $processName started"
-          SafeExit
-        } catch {
-          Write-Host "❌ Error: $_"
         }
       }
     }
