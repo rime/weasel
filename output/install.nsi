@@ -162,6 +162,20 @@ uninst:
 
 call_uninstaller:
   ExecWait '"$R1\WeaselServer.exe" /quit'
+  ; /quit sends a shutdown request but does not wait for the server to exit.
+  StrCpy $R2 50
+wait_for_old_server:
+  Delete "$R1\WeaselServer.exe"
+  IfFileExists "$R1\WeaselServer.exe" 0 old_server_removed
+  IntOp $R2 $R2 - 1
+  IntCmp $R2 0 old_server_locked
+  Sleep 100
+  Goto wait_for_old_server
+old_server_locked:
+  MessageBox MB_OK|MB_ICONSTOP "Could not remove $R1\WeaselServer.exe." /SD IDOK
+  SetErrorLevel 1
+  Abort
+old_server_removed:
   ; Keep TSF profiles during upgrades so Windows does not add a default IME.
   ; Remove registry keys
   DeleteRegKey HKLM SOFTWARE\Rime

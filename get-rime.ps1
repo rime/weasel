@@ -92,6 +92,46 @@ if ($os -eq "Windows") {
 if ($PSBoundParameters.ContainsKey("use") -and ($use -eq "weasel" -or $use -eq "dev")) {
   $extract = $true
 }
+
+function Get-WeaselArch {
+  param ([string]$path)
+  $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($path))
+  try {
+    if ($reader.BaseStream.Length -lt 0x40 -or $reader.ReadUInt16() -ne 0x5A4D) {
+      throw "Invalid PE header in '$path'."
+    }
+    $reader.BaseStream.Position = 0x3C
+    $peOffset = $reader.ReadInt32()
+    if ($peOffset -lt 0x40 -or $peOffset -gt ($reader.BaseStream.Length - 6)) {
+      throw "Invalid PE header in '$path'."
+    }
+    $reader.BaseStream.Position = $peOffset
+    if ($reader.ReadUInt32() -ne 0x00004550) {
+      throw "Invalid PE signature in '$path'."
+    }
+    $machine = $reader.ReadUInt16()
+    switch ($machine) {
+      0x014C { return "x86" }
+      0x8664 { return "x64" }
+      0xAA64 { return "arm64" }
+      default { throw ("Unsupported PE machine 0x{0:X4} in '{1}'." -f $machine, $path) }
+    }
+  } finally {
+    $reader.Dispose()
+  }
+}
+
+if ($os -eq "Windows" -and $use -eq "weasel") {
+  if ([Environment]::Is64BitOperatingSystem) {
+    $registryPath = "HKLM:\SOFTWARE\WOW6432Node\Rime\Weasel"
+  } else {
+    $registryPath = "HKLM:\SOFTWARE\Rime\Weasel"
+  }
+  $weaselRoot = (Get-ItemProperty -Path $registryPath -ErrorAction Stop).'WeaselRoot'
+  $servercmd = Join-Path -Path $weaselRoot -ChildPath "WeaselServer.exe"
+  $weaselArch = Get-WeaselArch $servercmd
+  $pattern = "rime-" + $revision_pattern + "-" + $os + "-" + $build_variant + "-" + $weaselArch + "\.7z"
+}
 # -Parallel require Powershell 7.0 or greater, default try to use it
 $parallel = ($PSVersionTable.PSVersion.Major -ge 7)
 # proxy credential
@@ -161,20 +201,6 @@ try {
       SafeExit
     }
   }
-}
-# detect Windows architecture for weasel runtime
-function Get-WeaselArch {
-  $is64BitOs = [Environment]::Is64BitOperatingSystem
-  $processorArchitecture = (Get-CimInstance Win32_Processor).Architecture
-  switch ($processorArchitecture) {
-      9 { if ($is64BitOs) { return "x64" } }
-      12 { if ($is64BitOs) { return "arm64" } }
-  }
-  return "x86"
-}
-if ($os -eq "Windows" -and $use -eq "weasel") {
-  $weaselArch = Get-WeaselArch
-  $pattern = "rime-" + $revision_pattern + "-" + $os + "-" + $build_variant + "-" + $weaselArch + "\.7z"
 }
 # check if file already downloaded
 $ignore_urls = @()
@@ -332,20 +358,13 @@ if ($null -ne $response.assets -and $response.assets.Count -gt 0) {
           Write-Host "❌ current directory is not a weasel source directory"
         }
       } elseif ($use -eq "weasel") {
-        if ([Environment]::Is64BitOperatingSystem) {
-          $registryPath = "HKLM:\SOFTWARE\WOW6432Node\Rime\Weasel"
-        } else {
-          $registryPath = "HKLM:\SOFTWARE\Rime\Weasel"
-        }
         try {
-          $weaselRoot = (Get-ItemProperty -Path $registryPath -ErrorAction Stop).'WeaselRoot'
-          $servercmd = Join-Path -Path $weaselRoot -ChildPath "WeaselServer.exe"
           KillWeaselServer
           $processName = "WeaselServer"
-          $dirWeasel = switch (Get-WeaselArch) {
+          $dirWeasel = switch ($weaselArch) {
             "arm64" { $dirArm64 }
             "x64" { $dir64 }
-            default { $dir86 }
+            "x86" { $dir86 }
           }
           MyCopyItem -src $dirWeasel -subpath "dist\lib\rime.dll" -dest $weaselRoot
           MyCopyItem -src $dirWeasel -subpath "dist\lib\rime.pdb" -dest $weaselRoot
