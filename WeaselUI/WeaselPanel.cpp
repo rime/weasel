@@ -195,8 +195,17 @@ void WeaselPanel::ReleaseAllResources() {
 }
 
 void WeaselPanel::MoveTo(RECT rc) {
-  if (!m_hWnd || !m_layout || !m_pD2D || IsLoaderLockHeld())
+  if (!m_hWnd || !m_pD2D || IsLoaderLockHeld())
     return;
+  if (!m_layout) {
+    if (m_in_server || m_preview_mode)
+      return;
+    // Apply the first caret's shadow offset once the layout is available.
+    m_adjustPending = true;
+    m_inputPos = rc;
+    m_inputPos.bottom += 6;
+    return;
+  }
   m_redraw_by_monitor_change = false;
   bool should_reset_sticky =
       (m_ctx.empty() || (abs(rc.left - m_inputPos.left) > 50) ||
@@ -262,7 +271,7 @@ bool WeaselPanel::_ResizeWindow() {
     return false;
   if (generation != m_layoutGeneration) {
     // The outer SetWindowPos may have overwritten the nested refresh's size.
-    if (!m_refreshPending)
+    if (m_layout && !m_refreshPending)
       m_refreshPending = !!PostMessage(hwnd, WM_WEASEL_REFRESH, 0, 0);
     return false;
   }
@@ -329,12 +338,15 @@ void WeaselPanel::_UpdateHideCandidates() {
                     (margin_negative && !show_tips && !show_schema_menu);
 }
 
-void WeaselPanel::Refresh() {
+void WeaselPanel::Refresh(bool reveal) {
   if (!m_hWnd || IsLoaderLockHeld())
     return;
   if (!m_pD2D)
     m_pD2D = std::make_shared<D2D>(m_style);
   m_pD2D->AttachWindow(m_hWnd);
+  if (m_pD2D->dc && m_ostyle.antialias_mode != m_style.antialias_mode)
+    m_pD2D->dc->SetTextAntialiasMode(
+        static_cast<D2D1_TEXT_ANTIALIAS_MODE>(m_style.antialias_mode));
   if (!m_style.font_face.empty() &&
       (m_ostyle != m_style || !m_pD2D->pTextFormat))
     m_pD2D->InitDirectWriteResources();
@@ -349,6 +361,7 @@ void WeaselPanel::Refresh() {
     if (m_pD2D->swapChain)  // only reinit window resources if attached
       m_pD2D->InitDirect2D();
   }
+  m_revealPending = m_revealPending || reveal;
   _CreateLayout();
   m_layout->DoLayout();
   if (!_ResizeWindow())
@@ -357,7 +370,9 @@ void WeaselPanel::Refresh() {
     if (!m_preview_positioned && !m_preview_detached)
       RepositionPreview();
   } else {
-    _Reposition();
+    const bool show = m_revealPending && m_status.composing;
+    m_revealPending = false;
+    _Reposition(false, show);
   }
   RedrawWindow();
 }
@@ -383,19 +398,16 @@ BOOL WeaselPanel::Create(HWND parent, bool preview_mode) {
   if (IsLoaderLockHeld())
     return FALSE;
   D2D::ReleaseDeferred();
+  // A stationary pointer over a reused popup must not select a candidate.
+  if (!::GetCursorPos(&m_lastCursorPos))
+    m_lastCursorPos = CPoint(-1, -1);
   if (m_hWnd)
-    return !!m_hWnd;
+    return TRUE;
   m_parent = parent;
   m_preview_mode = preview_mode;
   m_preview_positioned = false;
   m_preview_detached = false;
   m_hoverIndex = -1;
-  POINT cursor_pos = {0, 0};
-  if (::GetCursorPos(&cursor_pos)) {
-    m_lastCursorPos = CPoint(cursor_pos.x, cursor_pos.y);
-  } else {
-    m_lastCursorPos = CPoint(-1, -1);
-  }
   HINSTANCE hInstance = GetModuleHandle(nullptr);
   WNDCLASS wc = {};
   wc.lpfnWndProc = WeaselPanel::WindowProc;
@@ -536,7 +548,10 @@ void WeaselPanel::DoPaint() {
     return;
   }
   // Make the swap chain available to the composition engine
-  HRESULT hrPresent = m_pD2D->swapChain->Present(1, 0);  // sync
+  // Submit the most recent TSF frame without queuing an extra refresh
+  // interval for each intermediate keystroke. DWM still composites it.
+  const UINT interval = m_in_server || m_preview_mode ? 1 : 0;
+  HRESULT hrPresent = m_pD2D->swapChain->Present(interval, 0);
   if (hrPresent == DXGI_ERROR_DEVICE_REMOVED ||
       hrPresent == DXGI_ERROR_DEVICE_RESET) {
     DEBUG << "Device lost during Present: " << HRESULTToString(hrPresent);
@@ -863,9 +878,11 @@ void WeaselPanel::_HighlightRect(const RECT& rect,
   }
 }
 
-void WeaselPanel::_Reposition(bool adj) {
+void WeaselPanel::_Reposition(bool adj, bool reveal) {
   if (!m_layout || !m_hWnd || !m_pD2D || IsLoaderLockHeld())
     return;
+  adj = adj || m_adjustPending;
+  m_adjustPending = false;
   RECT rcWorkArea;
   memset(&rcWorkArea, 0, sizeof(rcWorkArea));
   HMONITOR hMonitor = MonitorFromRect(&m_inputPos, MONITOR_DEFAULTTONEAREST);
@@ -929,8 +946,16 @@ void WeaselPanel::_Reposition(bool adj) {
   if (y < rcWorkArea.top)
     y = rcWorkArea.top;
   m_inputPos.bottom = y;
-  SetWindowPos(m_hWnd, HWND_TOPMOST, x, y, 0, 0,
-               SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW);
+  // Move and reveal the TSF popup in one non-activating transaction.
+  const bool show = reveal && !::IsWindowVisible(m_hWnd);
+  if (!show && rcWindow.left == x && rcWindow.top == y &&
+      (GetWindowLongPtr(m_hWnd, GWL_EXSTYLE) & WS_EX_TOPMOST))
+    return;
+  const UINT flags = SWP_NOSIZE | SWP_NOACTIVATE |
+                     (show ? SWP_SHOWWINDOW | SWP_NOOWNERZORDER : SWP_NOREDRAW);
+  if (!SetWindowPos(m_hWnd, HWND_TOPMOST, x, y, 0, 0, flags) && show &&
+      m_hWnd && m_status.composing)
+    ShowWindow(SW_SHOWNA);
 }
 
 static HBITMAP CopyDCToBitmap(HDC hDC, LPRECT lpRect) {
@@ -972,25 +997,34 @@ void WeaselPanel::_CaptureRect(CRect& rect) {
   ::ReleaseDC(NULL, ScreenDC);
 }
 
-void WeaselPanel::OnDestroy() {
-  // ensure timers are cleared and then reset state
+// Keep only the HWND and its graphics resources between words. No layout,
+// selection, mouse timer or placement decision may carry over.
+void WeaselPanel::ResetComposition() {
   _ClearTimers();
+  m_hoverIndex = -1;
+  m_bar_scale = 1.0f;
+  m_sticky = m_istorepos = false;
+  m_refreshPending = false;
+  m_revealPending = false;
+  m_adjustPending = false;
+  m_candidateCount = m_lastCandidateCount = 0;
+  m_layout.reset();
+  ++m_layoutGeneration;
+}
+
+void WeaselPanel::OnDestroy() {
+  ResetComposition();
   if (GetCapture() == m_hWnd)
     ReleaseCapture();
 
-  m_hoverIndex = -1;
-  m_layout.reset();
-  ++m_layoutGeneration;
   // The next HWND starts with a small placeholder size.
-  m_refreshPending = false;
   m_lastWindowWidth = -1;
   m_lastWindowHeight = -1;
-  m_sticky = false;
   m_dragging = false;
 }
 
 HRESULT WeaselPanel::OnScroll(UINT uMsg, WPARAM wParam, LPARAM lParam) {
-  if (m_preview_mode)
+  if (m_preview_mode || !m_layout)
     return 0;
   int delta = GET_WHEEL_DELTA_WPARAM(wParam);
   if (m_uiCallback && delta != 0) {
@@ -1226,8 +1260,10 @@ LRESULT WeaselPanel::MsgHandler(HWND hwnd,
                                 LPARAM lParam) {
   switch (uMsg) {
     case WM_WEASEL_REFRESH:
-      m_refreshPending = false;
-      Refresh();
+      if (m_refreshPending) {
+        m_refreshPending = false;
+        Refresh();
+      }
       return 0;
     case WM_PAINT:
       DoPaint();
@@ -1236,6 +1272,8 @@ LRESULT WeaselPanel::MsgHandler(HWND hwnd,
       OnDestroy();
       return 0;
     case WM_NCDESTROY:
+      if (m_hWnd == hwnd)
+        m_hWnd = nullptr;
       SetWindowLongPtr(hwnd, GWLP_USERDATA, 0);
       return DefWindowProc(hwnd, uMsg, wParam, lParam);
     case WM_MOUSEMOVE:
@@ -1263,7 +1301,9 @@ LRESULT WeaselPanel::MsgHandler(HWND hwnd,
         if (!m_style.font_face.empty())
           m_pD2D->InitDirectWriteResources();
       }
-      Refresh();
+      // A parked TSF window has no candidates to lay out yet.
+      if (m_layout || m_in_server || m_preview_mode)
+        Refresh();
       return 0;
     case WM_TIMER:
       if (wParam == AUTOREV_TIMER) {

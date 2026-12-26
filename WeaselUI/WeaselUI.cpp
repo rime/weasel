@@ -52,9 +52,13 @@ void UI::UpdateInputPosition(RECT const& rc) {
     pimpl_->panel.MoveTo(rc);
   }
 }
-void UI::Update(const Context& ctx, const Status& status) {
-  if (ctx_ == ctx && status_ == status)
+void UI::Update(const Context& ctx, const Status& status, bool reveal) {
+  if (ctx_ == ctx && status_ == status) {
+    // Returning to the same document can restore unchanged candidates.
+    if (reveal && pimpl_ && pimpl_->panel.IsWindow() && !IsShown())
+      pimpl_->panel.Refresh(true);
     return;
+  }
   ctx_ = ctx;
   status_ = status;
   if (style_.candidate_abbreviate_length > 0) {
@@ -66,7 +70,8 @@ void UI::Update(const Context& ctx, const Status& status) {
       }
     }
   }
-  Refresh();
+  if (pimpl_ && pimpl_->panel.IsWindow())
+    pimpl_->panel.Refresh(reveal);
 }
 void UI::Refresh() {
   if (pimpl_) {
@@ -91,6 +96,15 @@ void UI::Hide() {
   if (pimpl_) {
     pimpl_->Hide();
   }
+}
+void UI::EndComposition() {
+  if (pimpl_ && pimpl_->panel.IsWindow()) {
+    if (IsShown())
+      Hide();
+    pimpl_->panel.ResetComposition();
+  }
+  ctx_.clear();
+  status_.reset();
 }
 void UI::Destroy(bool full) {
   if (pimpl_) {

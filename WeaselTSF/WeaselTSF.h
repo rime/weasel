@@ -121,6 +121,10 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   BOOL _IsComposing();
   BOOL _IsCurrentComposition(ITfComposition* pComposition);
   void _SetComposition(com_ptr<ITfComposition> pComposition);
+  bool _IsCurrentEdit(ITfContext* context, unsigned generation) const {
+    return generation == _compositionGeneration &&
+           context == _pEditSessionContext;
+  }
   void _SetCompositionPosition(const RECT& rc);
   BOOL _UpdateCompositionWindow(com_ptr<ITfContext> pContext);
   // Publish UI data after the composition position has been updated.
@@ -241,4 +245,8 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   std::shared_ptr<weasel::Context> _pendingUIContext;
   weasel::Status _pendingUIStatus;
   bool _hasPendingUI = false;
+  // An async end can leave the old ITfComposition alive until the next edit.
+  unsigned _compositionGeneration = 0;
+  unsigned _activeCompositionGeneration = 0;
+  unsigned _caretRevision = 0;
 };
