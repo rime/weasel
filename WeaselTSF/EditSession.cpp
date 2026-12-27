@@ -11,7 +11,23 @@ STDMETHODIMP WeaselTSF::DoEditSession(TfEditCookie ec) {
   weasel::ResponseParser parser(&commit, context.get(), &_status, &config,
                                 &_cand->style());
 
+  const auto previous_delay = _status.candidate_delay;
+  const auto previous_serial = _status.input_serial;
   bool ok = m_client.GetResponseData(std::ref(parser));
+
+  // Auto-commit can reuse the window for the next composition. Stop the old
+  // timer before waiting for TSF to supply the replacement caret position.
+  if (ok && (previous_delay || _status.candidate_delay)) {
+    if (!_status.composing) {
+      _hasPendingUI = false;
+      _pendingUIContext.reset();
+    }
+    BOOL visible = FALSE;
+    _cand->IsShown(&visible);
+    if (!commit.empty() || !_status.composing ||
+        (!visible && previous_serial != _status.input_serial))
+      _HideUI();
+  }
 
   _UpdateLanguageBar(_status);
 

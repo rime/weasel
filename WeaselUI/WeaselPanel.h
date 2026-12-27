@@ -35,6 +35,7 @@ class WeaselPanel {
 
   static const int AUTOREV_TIMER = 20241209;
   static const int AUTOHIDE_TIMER = 20241107;
+  static constexpr UINT_PTR CANDIDATE_TIMER = 20241210;
 
   HWND hwnd() const;
 
@@ -79,6 +80,9 @@ class WeaselPanel {
 
   // helper to clear any active timers
   void _ClearTimers();
+  void _CancelCandidateTimer();
+  void _ShowNow(int command);
+  bool _DelayCandidates() const;
 
   RECT m_inputPos{0, 0, 0, 0};
   CPoint m_lastCursorPos = {-1, -1};
@@ -127,6 +131,9 @@ class WeaselPanel {
   RECT m_drag_window{0, 0, 0, 0};
   UINT_PTR m_clickTimer = 0;
   UINT_PTR m_autoHideTimer = 0;
+  ULONGLONG m_candidateDeadline = 0;
+  unsigned m_pendingSerial = 0;
+  unsigned m_pendingDelay = 0;
   int m_lastWindowWidth = -1;
   int m_lastWindowHeight = -1;
   unsigned m_layoutGeneration = 0;

@@ -159,6 +159,7 @@ struct Status {
   void reset() {
     schema_name.clear();
     schema_id.clear();
+    candidate_delay = input_serial = 0;
     ascii_mode = false;
     composing = false;
     disabled = false;
@@ -167,6 +168,8 @@ struct Status {
   }
   bool operator==(const Status& status) const {
     return (status.schema_name == schema_name &&
+            status.candidate_delay == candidate_delay &&
+            status.input_serial == input_serial &&
             status.schema_id == schema_id && status.ascii_mode == ascii_mode &&
             status.composing == composing && status.disabled == disabled &&
             status.full_shape == full_shape && status.type == type);
@@ -175,6 +178,8 @@ struct Status {
   std::wstring schema_name;
   // 輸入方案 id
   std::wstring schema_id;
+  unsigned candidate_delay = 0;
+  unsigned input_serial = 0;
   // 轉換開關
   bool ascii_mode;
   // 寫作狀態
