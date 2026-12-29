@@ -995,14 +995,16 @@ D2D::CreateRoundedRectanglePath(const RECT& rc,
 
 HRESULT D2D::FillGeometry(const CRect& rect,
                           uint32_t color,
-                          uint32_t radius,
+                          float radius,
                           IsToRoundStruct roundInfo,
                           bool to_blur) {
   if (!dc || !d2Factory)
     return E_POINTER;
   if (((color >> 24) & 0xFF) == 0)
     return S_OK;
-  if (!to_blur && radius == 0) {
+  if (radius < 0.0f)
+    radius = 0.0f;
+  if (!to_blur && radius == 0.0f) {
     // draw simple rectangle without path/blur
     D2D1_RECT_F rf{(float)rect.left, (float)rect.top, (float)rect.right,
                    (float)rect.bottom};

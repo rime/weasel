@@ -844,8 +844,11 @@ void WeaselPanel::_HighlightRect(const RECT& rect,
                                  uint32_t shadow_color,
                                  uint32_t border_color,
                                  const IsToRoundStruct& roundInfo) {
-  if (roundInfo.Hemispherical)
+  if (roundInfo.Hemispherical) {
     radius = DPI_SCALE(m_style.round_corner_ex) - DPI_SCALE(border) / 2.0f;
+    if (radius < 0.0f)
+      radius = 0.0f;
+  }
   // draw shadow
   if (COLORNOTTRANSPARENT(shadow_color) && DPI_SCALE(m_style.shadow_radius))
     m_pD2D->FillGeometry(rect, shadow_color, radius, roundInfo, true);
