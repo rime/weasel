@@ -143,7 +143,7 @@ struct D2D {
                                      ComPtr<ID2D1PathGeometry>& pPathGeometry);
   HRESULT FillGeometry(const CRect& rect,
                        uint32_t color,
-                       uint32_t radius,
+                       float radius,
                        IsToRoundStruct roundInfo,
                        bool to_blur = false);
   HRESULT DrawTextLayout(ComPtr<IDWriteTextLayout> pTextLayout,
