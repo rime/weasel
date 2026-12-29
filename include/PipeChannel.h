@@ -34,6 +34,7 @@ class PipeChannelBase {
   /* Try to connect for one time */
   HANDLE _TryConnect();
   size_t _WritePipe(HANDLE p, size_t s, char* b);
+  size_t _WritePipeNoFlush(HANDLE p, size_t s, char* b);
   void _FinalizePipe(HANDLE& p);
   void _Receive(HANDLE pipe, LPVOID msg, size_t rec_len);
   /* Try to get a connection from client */
@@ -118,7 +119,10 @@ class PipeChannel : public PipeChannelBase {
   }
 
   _TyRes Transact(Msg& msg) {
-    _Ensure();
+    if (!_Ensure()) {
+      ClearBufferStream();
+      throw static_cast<DWORD>(ERROR_BROKEN_PIPE);
+    }
     HANDLE* phandle = _GetPipeHandle();
     _Send(*phandle, msg);
     return _ReceiveResponse();
@@ -128,7 +132,8 @@ class PipeChannel : public PipeChannelBase {
     auto ctx = _GetContext();
     ctx->has_body = false;
     if (ctx->write_stream != nullptr) {
-      ctx->write_stream.reset(nullptr);
+      ctx->write_stream->seekp(0);
+      ctx->write_stream->clear();
     }
   }
 
@@ -148,28 +153,68 @@ class PipeChannel : public PipeChannelBase {
   }
 
  protected:
-  void _Send(HANDLE pipe, Msg& msg) {
-    auto ctx = _GetContext();
+  size_t _PrepareSendPacket(ChannelContext* ctx, Msg& msg) {
     char* pbuff = ctx->buffer.get();
-    DWORD lwritten = 0;
-
     *reinterpret_cast<Msg*>(pbuff) = msg;
     size_t body_bytes = 0;
     if (ctx->has_body && ctx->write_stream) {
       std::streampos pos = ctx->write_stream->tellp();
       if (pos != std::streampos(-1)) {
-        body_bytes = static_cast<size_t>(pos) * sizeof(wchar_t);
+        size_t wchars = static_cast<size_t>(pos);
+        size_t max_wchars = _SendBufferSizeW();
+        if (wchars < max_wchars) {
+          reinterpret_cast<wchar_t*>(pbuff + _MsgSize)[wchars] = L'\0';
+          body_bytes = (wchars + 1) * sizeof(wchar_t);
+        } else {
+          if (max_wchars > 0) {
+            reinterpret_cast<wchar_t*>(pbuff + _MsgSize)[max_wchars - 1] =
+                L'\0';
+          }
+          body_bytes = max_wchars * sizeof(wchar_t);
+        }
       }
     }
     size_t data_sz = ctx->has_body ? (_MsgSize + body_bytes) : _MsgSize;
     if (data_sz > buff_size)
       data_sz = buff_size;
+    return data_sz;
+  }
+
+  void _Send(HANDLE pipe, Msg& msg) {
+    auto ctx = _GetContext();
+    char* pbuff = ctx->buffer.get();
+    size_t data_sz = _PrepareSendPacket(ctx, msg);
 
     try {
       _WritePipe(pipe, data_sz, pbuff);
     } catch (...) {
       _Reconnect();
-      _WritePipe(_GetPipeHandle(), data_sz, pbuff);
+      HANDLE new_pipe = *_GetPipeHandle();
+      if (_Invalid(new_pipe)) {
+        ClearBufferStream();
+        throw static_cast<DWORD>(ERROR_BROKEN_PIPE);
+      }
+      try {
+        _WritePipe(new_pipe, data_sz, pbuff);
+      } catch (...) {
+        ClearBufferStream();
+        throw;
+      }
+    }
+    ClearBufferStream();
+  }
+
+  // Server-side response send: never triggers client _Reconnect() and avoids
+  // FlushFileBuffers blocking on slow/stalled clients.
+  void _SendServer(HANDLE pipe, Msg& msg) {
+    auto ctx = _GetContext();
+    char* pbuff = ctx->buffer.get();
+    size_t data_sz = _PrepareSendPacket(ctx, msg);
+    try {
+      _WritePipeNoFlush(pipe, data_sz, pbuff);
+    } catch (...) {
+      ClearBufferStream();
+      throw;
     }
     ClearBufferStream();
   }
@@ -185,7 +230,6 @@ class PipeChannel : public PipeChannelBase {
     auto ctx = _GetContext();
     if (ctx->write_stream == nullptr) {
       char* pbuff = (char*)ctx->buffer.get() + _MsgSize;
-      memset(pbuff, 0, buff_size - _MsgSize);
       ctx->write_stream =
           std::make_unique<Stream>((wchar_t*)pbuff, _SendBufferSizeW());
     }

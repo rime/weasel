@@ -42,7 +42,14 @@ void WeaselTrayIcon::RequestRefresh() {
   if (!m_refresh_enabled) {
     return;
   }
-  m_pending_state = WeaselTrayIconState::From(m_style, m_status);
+  WeaselTrayIconState next_state = WeaselTrayIconState::From(m_style, m_status);
+  // Skip redundant PostMessage wakeups on every keystroke when tray state is
+  // completely unchanged.
+  if (!m_refresh_pending && !m_refresh_in_progress &&
+      m_last_applied_state.valid && next_state == m_last_applied_state) {
+    return;
+  }
+  m_pending_state = std::move(next_state);
   if (m_refresh_pending) {
     return;
   }
@@ -66,6 +73,7 @@ void WeaselTrayIcon::ApplyRefresh() {
   Refresh(state);
   {
     std::lock_guard<std::mutex> lock(m_state_mutex);
+    m_last_applied_state = state;
     m_refresh_in_progress = false;
   }
   m_state_cv.notify_all();

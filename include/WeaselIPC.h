@@ -124,6 +124,8 @@ class Client {
   void EndMaintenance();
   // 测试连接
   bool Echo();
+  // 本地检查管道与会话是否处于活跃状态（零 IPC 往返）
+  bool Connected() const;
   // 请求服务处理按键消息
   bool ProcessKeyEvent(KeyEvent const& keyEvent);
   // 上屏正在編輯的文字

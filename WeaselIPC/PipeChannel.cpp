@@ -40,8 +40,15 @@ bool PipeChannelBase::_Ensure() {
 
 HANDLE PipeChannelBase::_Connect(const wchar_t* name) {
   HANDLE pipe = INVALID_HANDLE_VALUE;
-  while (_Invalid(pipe = _TryConnect()))
-    ::WaitNamedPipe(name, 500);
+  // Bound retries so a stalled or restarting server never freezes host UI.
+  constexpr int kMaxWaitRetries = 4;
+  int retries = 0;
+  while (_Invalid(pipe = _TryConnect())) {
+    if (++retries > kMaxWaitRetries) {
+      _ThrowCode(static_cast<DWORD>(ERROR_SEM_TIMEOUT));
+    }
+    ::WaitNamedPipe(name, 250);
+  }
   DWORD mode = PIPE_READMODE_MESSAGE;
   if (!SetNamedPipeHandleState(pipe, &mode, NULL, NULL)) {
     _ThrowLastError;
@@ -70,10 +77,20 @@ HANDLE PipeChannelBase::_TryConnect() {
 
 size_t PipeChannelBase::_WritePipe(HANDLE pipe, size_t s, char* b) {
   DWORD lwritten;
-  if (!::WriteFile(pipe, b, s, &lwritten, NULL) || lwritten <= 0) {
+  if (!::WriteFile(pipe, b, static_cast<DWORD>(s), &lwritten, NULL) ||
+      lwritten <= 0) {
     _ThrowLastError;
   }
   ::FlushFileBuffers(pipe);
+  return lwritten;
+}
+
+size_t PipeChannelBase::_WritePipeNoFlush(HANDLE pipe, size_t s, char* b) {
+  DWORD lwritten;
+  if (!::WriteFile(pipe, b, static_cast<DWORD>(s), &lwritten, NULL) ||
+      lwritten <= 0) {
+    _ThrowLastError;
+  }
   return lwritten;
 }
 
@@ -86,16 +103,27 @@ void PipeChannelBase::_FinalizePipe(HANDLE& p) {
 }
 
 void PipeChannelBase::_Receive(HANDLE pipe, LPVOID msg, size_t rec_len) {
-  DWORD lread;
-  BOOL success = ::ReadFile(pipe, msg, rec_len, &lread, NULL);
+  DWORD lread = 0;
+  BOOL success =
+      ::ReadFile(pipe, msg, static_cast<DWORD>(rec_len), &lread, NULL);
   if (!success) {
     _ThrowIfNot(ERROR_MORE_DATA);
 
     auto ctx = _GetContext();
-    memset(ctx->buffer.get(), 0, buff_size);
-    success = ::ReadFile(pipe, ctx->buffer.get(), buff_size, &lread, NULL);
+    char* buf = ctx->buffer.get();
+    lread = 0;
+    success =
+        ::ReadFile(pipe, buf, static_cast<DWORD>(buff_size), &lread, NULL);
     if (!success) {
       _ThrowLastError;
+    }
+    // Null-terminate just past the received payload instead of zeroing 64 KB.
+    if (lread + sizeof(wchar_t) <= buff_size) {
+      buf[lread] = 0;
+      buf[lread + 1] = 0;
+    } else if (buff_size >= sizeof(wchar_t)) {
+      buf[buff_size - 2] = 0;
+      buf[buff_size - 1] = 0;
     }
   }
   _GetContext()->has_body = false;
@@ -106,8 +134,14 @@ HANDLE PipeChannelBase::_ConnectServerPipe(std::wstring& pn) {
       CreateNamedPipe(pn.c_str(), PIPE_ACCESS_DUPLEX,
                       PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
                       PIPE_UNLIMITED_INSTANCES, buff_size, buff_size, 0, sa);
-  if (pipe == INVALID_HANDLE_VALUE || !::ConnectNamedPipe(pipe, NULL)) {
+  if (pipe == INVALID_HANDLE_VALUE) {
     _ThrowLastError;
+  }
+  if (!::ConnectNamedPipe(pipe, NULL) &&
+      ::GetLastError() != ERROR_PIPE_CONNECTED) {
+    DWORD err = ::GetLastError();
+    _FinalizePipe(pipe);
+    _ThrowCode(err);
   }
   return pipe;
 }

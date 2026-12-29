@@ -199,10 +199,15 @@ STDMETHODIMP CCandidateList::FinalizeExactCompositionString() {
 }
 
 void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
-  if (_ui->style().inline_preedit) {
-    _ui->style().client_caps |= weasel::INLINE_PREEDIT_CAPABLE;
+  // Keep _style.client_caps and _ui->style() synchronized whenever style
+  // updates arrive mid-session without triggering redundant style copies.
+  if (_style.inline_preedit) {
+    _style.client_caps |= weasel::INLINE_PREEDIT_CAPABLE;
   } else {
-    _ui->style().client_caps &= ~weasel::INLINE_PREEDIT_CAPABLE;
+    _style.client_caps &= ~weasel::INLINE_PREEDIT_CAPABLE;
+  }
+  if (_ui->style() != _style) {
+    _ui->style() = _style;
   }
 
   /// In UWP, candidate window will only be shown

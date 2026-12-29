@@ -1,6 +1,7 @@
 ﻿#include "stdafx.h"
 #include "WeaselServerImpl.h"
 #include <mutex>
+#include <set>
 #include <Windows.h>
 #include <resource.h>
 #include <WeaselUtility.h>
@@ -10,17 +11,21 @@ class PipeServer : public PipeChannel<DWORD, PipeMessage> {
  public:
   using ServerRunner = std::function<void()>;
   using Respond = std::function<void(Msg)>;
-  using ServerHandler = std::function<void(PipeMessage, Respond)>;
+  using ServerHandler = std::function<DWORD(PipeMessage, Respond)>;
+  using DisconnectHandler = std::function<void(DWORD)>;
 
   PipeServer(std::wstring&& pn_cmd, SECURITY_ATTRIBUTES* s);
 
  public:
-  void Listen(ServerHandler const& handler);
+  void Listen(ServerHandler const& handler,
+              DisconnectHandler const& on_disconnect = nullptr);
   /* Get a server runner */
   ServerRunner GetServerRunner(ServerHandler const& handler);
 
  private:
-  void _ProcessPipeThread(HANDLE pipe, ServerHandler const& handler);
+  void _ProcessPipeThread(HANDLE pipe,
+                          ServerHandler const& handler,
+                          DisconnectHandler const& on_disconnect);
 };
 }  // namespace weasel
 
@@ -31,8 +36,14 @@ extern CAppModule _Module;
 ServerImpl::ServerImpl()
     : m_pRequestHandler(NULL),
       m_darkMode(IsUserDarkMode()),
+      m_pPhysicalToLogicalPointForPerMonitorDPI(nullptr),
       channel(std::make_unique<PipeServer>(GetPipeName(), sa.get_attr())) {
   m_hUser32Module = GetModuleHandle(_T("user32.dll"));
+  if (m_hUser32Module) {
+    using PPTLPFPMDPI = BOOL(WINAPI*)(HWND, LPPOINT);
+    m_pPhysicalToLogicalPointForPerMonitorDPI = (PPTLPFPMDPI)::GetProcAddress(
+        m_hUser32Module, "PhysicalToLogicalPointForPerMonitorDPI");
+  }
 }
 
 ServerImpl::~ServerImpl() {
@@ -187,12 +198,27 @@ int ServerImpl::Run() {
   // auto handler = boost::bind(&ServerImpl::HandlePipeMessage, this);
   // auto listener = boost::bind(&PipeServer::Listen, channel.get(), handler);
   //
-  auto listener = [this](PipeMessage msg, PipeServer::Respond resp) -> void {
-    std::lock_guard guard(g_api_mutex);
-    HandlePipeMessage(msg, resp);
+  auto listener = [this](PipeMessage msg, PipeServer::Respond resp) -> DWORD {
+    DWORD result = 0;
+    {
+      std::lock_guard guard(g_api_mutex);
+      result = HandlePipeMessage(msg);
+    }
+    // Send pipe response outside g_api_mutex using this thread's TLS buffer so
+    // a slow/stalled client can never block typing in other windows.
+    resp(result);
+    return result;
   };
-  pipeThread = std::make_unique<boost::thread>(
-      [this, &listener]() { channel->Listen(listener); });
+  auto on_disconnect = [this](DWORD session_id) -> void {
+    std::lock_guard guard(g_api_mutex);
+    if (m_pRequestHandler && session_id != 0) {
+      m_pRequestHandler->RemoveSession(session_id);
+    }
+  };
+  pipeThread =
+      std::make_unique<boost::thread>([this, listener, on_disconnect]() {
+        channel->Listen(listener, on_disconnect);
+      });
 
   CMessageLoop theLoop;
   _Module.AddMessageLoop(&theLoop);
@@ -292,15 +318,11 @@ DWORD ServerImpl::OnUpdateInputPosition(WEASEL_IPC_COMMAND uMsg,
   rc.right = rc.left + width;
   rc.bottom = rc.top + height;
 
-  {
-    using PPTLPFPMDPI = BOOL(WINAPI*)(HWND, LPPOINT);
-    PPTLPFPMDPI PhysicalToLogicalPointForPerMonitorDPI =
-        (PPTLPFPMDPI)::GetProcAddress(m_hUser32Module,
-                                      "PhysicalToLogicalPointForPerMonitorDPI");
+  if (m_pPhysicalToLogicalPointForPerMonitorDPI) {
     POINT lt = {rc.left, rc.top};
     POINT rb = {rc.right, rc.bottom};
-    PhysicalToLogicalPointForPerMonitorDPI(NULL, &lt);
-    PhysicalToLogicalPointForPerMonitorDPI(NULL, &rb);
+    m_pPhysicalToLogicalPointForPerMonitorDPI(NULL, &lt);
+    m_pPhysicalToLogicalPointForPerMonitorDPI(NULL, &rb);
     rc = {lt.x, lt.y, rb.x, rb.y};
   }
 
@@ -390,8 +412,7 @@ DWORD ServerImpl::OnChangePage(WEASEL_IPC_COMMAND uMsg,
   __result = _result;                     \
   }
 
-template <typename _Resp>
-void ServerImpl::HandlePipeMessage(PipeMessage pipe_msg, _Resp resp) {
+DWORD ServerImpl::HandlePipeMessage(PipeMessage pipe_msg) {
   DWORD result;
 
   MAP_PIPE_MSG_HANDLE(pipe_msg.Msg, pipe_msg.wParam, pipe_msg.lParam)
@@ -415,20 +436,22 @@ void ServerImpl::HandlePipeMessage(PipeMessage pipe_msg, _Resp resp) {
   PIPE_MSG_HANDLE(WEASEL_IPC_TRAY_COMMAND, OnCommand);
   END_MAP_PIPE_MSG_HANDLE(result);
 
-  resp(result);
+  return result;
 }
 
 PipeServer::PipeServer(std::wstring&& pn_cmd, SECURITY_ATTRIBUTES* s)
     : PipeChannel(std::move(pn_cmd), s) {}
 
-void PipeServer::Listen(ServerHandler const& handler) {
+void PipeServer::Listen(ServerHandler const& handler,
+                        DisconnectHandler const& on_disconnect) {
   for (;;) {
     HANDLE pipe = INVALID_HANDLE_VALUE;
     try {
       boost::this_thread::interruption_point();
       pipe = _ConnectServerPipe(pname);
-      boost::thread th(
-          [&handler, pipe, this] { _ProcessPipeThread(pipe, handler); });
+      boost::thread th([handler, on_disconnect, pipe, this] {
+        _ProcessPipeThread(pipe, handler, on_disconnect);
+      });
     } catch (DWORD ex) {
       _FinalizePipe(pipe);
     }
@@ -438,18 +461,37 @@ void PipeServer::Listen(ServerHandler const& handler) {
 
 PipeServer::ServerRunner PipeServer::GetServerRunner(
     ServerHandler const& handler) {
-  return [&handler, this]() { Listen(handler); };
+  return [handler, this]() { Listen(handler); };
 }
 
-void PipeServer::_ProcessPipeThread(HANDLE pipe, ServerHandler const& handler) {
+void PipeServer::_ProcessPipeThread(HANDLE pipe,
+                                    ServerHandler const& handler,
+                                    DisconnectHandler const& on_disconnect) {
+  std::set<DWORD> owned_sessions;
   try {
     for (;;) {
       Res msg;
       _Receive(pipe, &msg, sizeof(msg));
-      handler(msg, [this, pipe](Msg resp) { _Send(pipe, resp); });
+      DWORD result =
+          handler(msg, [this, pipe](Msg resp) { _SendServer(pipe, resp); });
+      if (msg.Msg == WEASEL_IPC_START_SESSION && result != 0) {
+        owned_sessions.insert(result);
+      } else if (msg.Msg == WEASEL_IPC_END_SESSION) {
+        owned_sessions.erase(msg.lParam);
+      } else if (msg.Msg == WEASEL_IPC_START_MAINTENANCE) {
+        owned_sessions.clear();
+      }
     }
   } catch (...) {
     _FinalizePipe(pipe);
+  }
+  if (on_disconnect && !owned_sessions.empty()) {
+    for (DWORD sid : owned_sessions) {
+      try {
+        on_disconnect(sid);
+      } catch (...) {
+      }
+    }
   }
 }
 

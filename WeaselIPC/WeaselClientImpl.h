@@ -17,6 +17,7 @@ class ClientImpl {
   void StartMaintenance();
   void EndMaintenance();
   bool Echo();
+  bool Connected() const { return _Active(); }
   bool ProcessKeyEvent(KeyEvent const& keyEvent);
   bool CommitComposition();
   bool ClearComposition();
@@ -42,6 +43,9 @@ class ClientImpl {
   UINT session_id;
   std::wstring app_name;
   bool is_ime;
+  DWORD last_compressed_rect;
+  UINT last_rect_session_id;
+  bool has_last_rect;
 
   PipeChannel<PipeMessage> channel;
 };

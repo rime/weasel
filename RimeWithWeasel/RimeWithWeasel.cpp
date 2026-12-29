@@ -17,7 +17,8 @@
 using namespace weasel;
 
 static RimeApi* rime_api;
-WeaselSessionId _GenerateNewWeaselSessionId(SessionStatusMap sm, DWORD pid) {
+WeaselSessionId _GenerateNewWeaselSessionId(const SessionStatusMap& sm,
+                                            DWORD pid) {
   if (sm.empty())
     return (WeaselSessionId)(pid + 1);
   return (WeaselSessionId)(sm.rbegin()->first + 1);
@@ -68,17 +69,10 @@ void _LoadAppOptions(RimeConfig* config, AppOptionsByAppName& app_options);
 
 void _RefreshTrayIcon(const RimeSessionId session_id,
                       const std::function<void()> _UpdateUICallback) {
-  // Dangerous, don't touch
-  static char app_name[256] = {0};
-  auto ret = rime_api->get_property(session_id, "client_app", app_name,
-                                    sizeof(app_name) - 1);
-  if (!ret || u8tow(app_name) == std::wstring(L"explorer.exe"))
-    boost::thread th([=]() {
-      ::Sleep(100);
-      if (_UpdateUICallback)
-        _UpdateUICallback();
-    });
-  else if (_UpdateUICallback)
+  // WeaselTrayIcon::RequestRefresh() posts asynchronously to the server
+  // message thread without calling Shell_NotifyIcon on pipe worker threads,
+  // so avoid spawning a detached boost::thread + Sleep(100) per keystroke.
+  if (_UpdateUICallback)
     _UpdateUICallback();
 }
 
@@ -114,6 +108,9 @@ void RimeWithWeaselHandler::Initialize() {
     m_disabled = true;
     LOG(INFO) << "waiting for Rime maintenance";
     rime_api->join_maintenance_thread();
+    // Maintenance is synchronous here. Leaving m_disabled = true causes the
+    // first session to call EndMaintenance() -> Initialize() again in a loop.
+    m_disabled = false;
   }
 
   RimeConfig config = {NULL};
@@ -217,15 +214,25 @@ DWORD RimeWithWeaselHandler::AddSession(LPWSTR buffer, EatLine eat) {
 }
 
 DWORD RimeWithWeaselHandler::RemoveSession(WeaselSessionId ipc_id) {
-  if (m_ui)
-    m_ui->Hide();
-  if (m_disabled)
+  auto it = m_session_status_map.find(ipc_id);
+  if (it == m_session_status_map.end())
     return 0;
-  DLOG(INFO) << "Remove session: session_id = " << to_session_id(ipc_id);
+  const bool was_active = (m_active_session == ipc_id);
+  if (was_active) {
+    if (m_ui)
+      m_ui->Hide();
+    m_active_session = 0;
+  }
+  if (m_disabled) {
+    m_session_status_map.erase(it);
+    return 0;
+  }
+  RimeSessionId session_id = it->second.session_id;
+  DLOG(INFO) << "Remove session: session_id = " << session_id;
   // TODO: force committing? otherwise current composition would be lost
-  rime_api->destroy_session(to_session_id(ipc_id));
-  m_session_status_map.erase(ipc_id);
-  m_active_session = 0;
+  if (session_id != 0)
+    rime_api->destroy_session(session_id);
+  m_session_status_map.erase(it);
   return 0;
 }
 
@@ -356,11 +363,25 @@ void RimeWithWeaselHandler::FocusIn(DWORD client_caps, WeaselSessionId ipc_id) {
 
 void RimeWithWeaselHandler::FocusOut(DWORD param, WeaselSessionId ipc_id) {
   DLOG(INFO) << "Focus out: ipc_id = " << ipc_id;
-  if (m_ui)
-    m_ui->Hide();
-  m_active_session = 0;
-  if (!m_disabled && RIME_API_AVAILABLE(rime_api, cleanup_stale_sessions))
+  if (ipc_id == 0 || m_active_session == ipc_id) {
+    if (m_ui)
+      m_ui->Hide();
+    m_active_session = 0;
+  }
+  if (!m_disabled && RIME_API_AVAILABLE(rime_api, cleanup_stale_sessions)) {
     rime_api->cleanup_stale_sessions();
+    for (auto it = m_session_status_map.begin();
+         it != m_session_status_map.end();) {
+      if (it->second.session_id != 0 &&
+          !rime_api->find_session(it->second.session_id)) {
+        if (m_active_session == it->first)
+          m_active_session = 0;
+        it = m_session_status_map.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
 }
 
 void RimeWithWeaselHandler::UpdateInputPosition(RECT const& rc,
@@ -542,6 +563,7 @@ void RimeWithWeaselHandler::_UpdateUI(WeaselSessionId ipc_id) {
     session_status.style.client_caps |= INLINE_PREEDIT_CAPABLE;
   else
     session_status.style.client_caps &= ~INLINE_PREEDIT_CAPABLE;
+  m_ui->style().client_caps = session_status.style.client_caps;
 
   if (!_ShowMessage(weasel_context, weasel_status)) {
     m_ui->Hide();

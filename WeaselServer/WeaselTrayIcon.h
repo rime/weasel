@@ -89,6 +89,7 @@ class WeaselTrayIcon : public CSystemTray {
   bool m_refresh_pending = false;
   bool m_refresh_in_progress = false;
   WeaselTrayIconState m_pending_state;
+  WeaselTrayIconState m_last_applied_state;
   std::mutex m_state_mutex;
   std::condition_variable m_state_cv;
 };

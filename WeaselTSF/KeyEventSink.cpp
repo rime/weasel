@@ -34,8 +34,14 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
       else if (ke.keycode == ibus::Down)
         ke.keycode = ibus::Up;
     }
-    if (!keyCountToSimulate)
+    if (!keyCountToSimulate) {
       *pfEaten = (BOOL)m_client.ProcessKeyEvent(ke);
+      if (m_client.Connected()) {
+        _last_ipc_ok_tick = GetTickCount64();
+      } else {
+        _last_ipc_ok_tick = 0;
+      }
+    }
 
     if (ke.keycode == ibus::Caps_Lock) {
       if (prevKeyEvent.keycode == ibus::Caps_Lock && prevfEaten == TRUE &&
@@ -63,9 +69,11 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
 }
 
 STDMETHODIMP WeaselTSF::OnSetFocus(BOOL fForeground) {
-  if (fForeground)
+  if (fForeground) {
+    _last_ipc_ok_tick = 0;
     m_client.FocusIn();
-  else {
+  } else {
+    _last_ipc_ok_tick = 0;
     m_client.FocusOut();
     _AbortComposition();
   }
