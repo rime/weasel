@@ -1,8 +1,66 @@
 #include "stdafx.h"
+#include <imm.h>
 #include "WeaselTSF.h"
 #include "EditSession.h"
 #include "ResponseParser.h"
 #include "CandidateList.h"
+
+namespace {
+
+void HideThreadMsctfimeComposition() {
+  ::EnumThreadWindows(
+      ::GetCurrentThreadId(),
+      [](HWND h, LPARAM) -> BOOL {
+        if (!::IsWindowVisible(h))
+          return TRUE;
+        wchar_t cls[32] = {0};
+        if (::GetClassNameW(h, cls, _countof(cls)) > 0 &&
+            wcscmp(cls, L"MSCTFIME Composition") == 0) {
+          ::ShowWindow(h, SW_HIDE);
+        }
+        return TRUE;
+      },
+      0);
+}
+
+void SuppressDefaultCompositionWindow(ITfContext* pContext) {
+  HWND hwnd = nullptr;
+  if (pContext) {
+    com_ptr<ITfContextView> pView;
+    if (SUCCEEDED(pContext->GetActiveView(&pView)) && pView) {
+      pView->GetWnd(&hwnd);
+    }
+  }
+  if (!hwnd) {
+    hwnd = ::GetFocus();
+  }
+  if (hwnd) {
+    using PFN_ImmGetDefaultIMEWnd = HWND(WINAPI*)(HWND);
+    static PFN_ImmGetDefaultIMEWnd pImmGetDefaultIMEWnd = nullptr;
+    if (!pImmGetDefaultIMEWnd) {
+      HMODULE hImm = ::GetModuleHandleW(L"imm32.dll");
+      if (hImm) {
+        pImmGetDefaultIMEWnd = reinterpret_cast<PFN_ImmGetDefaultIMEWnd>(
+            ::GetProcAddress(hImm, "ImmGetDefaultIMEWnd"));
+      }
+    }
+    if (pImmGetDefaultIMEWnd) {
+      HWND hImeWnd = pImmGetDefaultIMEWnd(hwnd);
+      if (hImeWnd && ::GetWindowThreadProcessId(hImeWnd, nullptr) ==
+                         ::GetCurrentThreadId()) {
+        // When inline_preedit is disabled, Weasel renders preedit inside its
+        // own candidate window. Clear ISC_SHOWUICOMPOSITIONWINDOW so CUAS /
+        // MSCTFIME UI does not flash an empty fallback composition window
+        // (e.g., 3x15 white caret bar in Qt5 apps such as Weixin 4.x).
+        ::SendMessageW(hImeWnd, WM_IME_SETCONTEXT, TRUE,
+                       ISC_SHOWUIALL & ~ISC_SHOWUICOMPOSITIONWINDOW);
+      }
+    }
+  }
+  HideThreadMsctfimeComposition();
+}
+
+}  // namespace
 
 /* Start Composition */
 class CStartCompositionEditSession : public CEditSession {
@@ -242,6 +300,9 @@ void WeaselTSF::_SetCompositionPosition(const RECT& rc) {
   _rc.top = _rc.bottom = rc.bottom;
   m_client.UpdateInputPosition(rc);
   _cand->UpdateInputPosition(rc);
+  if (_cand && !_cand->style().inline_preedit) {
+    HideThreadMsctfimeComposition();
+  }
   _FlushPendingUI();
 }
 
@@ -394,9 +455,20 @@ void WeaselTSF::_UpdateComposition(com_ptr<ITfContext> pContext) {
 
   _pEditSessionContext = pContext;
 
+  const bool suppressDefaultComp =
+      (_cand != nullptr && !_cand->style().inline_preedit);
+  if (suppressDefaultComp) {
+    SuppressDefaultCompositionWindow(pContext);
+  }
+
   _pEditSessionContext->RequestEditSession(
       _tfClientId, this, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hr);
   _async_edit = !!(hr == TF_S_ASYNC);
+
+  if (suppressDefaultComp ||
+      (_cand != nullptr && !_cand->style().inline_preedit)) {
+    HideThreadMsctfimeComposition();
+  }
 }
 
 /* Composition State */
