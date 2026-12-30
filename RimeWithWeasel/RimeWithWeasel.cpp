@@ -100,7 +100,15 @@ void RimeWithWeaselHandler::_Setup() {
   rime_api->set_notification_handler(&RimeWithWeaselHandler::OnNotify, this);
 }
 
+static int CandidateDelay(RimeConfig* config, int fallback = 0) {
+  int delay = 0;
+  if (!rime_api->config_get_int(config, "style/candidate_delay", &delay))
+    return fallback;
+  return delay > 0 ? delay : 0;
+}
+
 void RimeWithWeaselHandler::Initialize() {
+  m_base_candidate_delay = 0;
   m_disabled = _IsDeployerRunning();
   if (m_disabled) {
     return;
@@ -120,6 +128,7 @@ void RimeWithWeaselHandler::Initialize() {
   if (rime_api->config_open("weasel", &config)) {
     if (m_ui) {
       _UpdateUIStyle(&config, m_ui, true);
+      m_base_candidate_delay = CandidateDelay(&config);
       _UpdateShowNotifications(&config, true);
       m_current_dark_mode = IsUserDarkMode();
       if (m_current_dark_mode) {
@@ -234,6 +243,7 @@ void RimeWithWeaselHandler::UpdateColorTheme(BOOL darkMode) {
   if (rime_api->config_open("weasel", &config)) {
     if (m_ui) {
       _UpdateUIStyle(&config, m_ui, true);
+      m_base_candidate_delay = CandidateDelay(&config);
       m_current_dark_mode = darkMode;
       if (darkMode) {
         const int BUF_SIZE = 255;
@@ -273,6 +283,12 @@ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
   RimeSessionId session_id = to_session_id(ipc_id);
   Bool handled = rime_api->process_key(session_id, keyEvent.keycode,
                                        expand_ibus_modifier(keyEvent.mask));
+  // Preview text can stay identical across keystrokes. Ignore key releases.
+  if (handled && !(keyEvent.mask & ibus::Modifier::RELEASE_MASK)) {
+    auto& session = get_session_status(ipc_id);
+    if (session.candidate_delay)
+      ++session.input_serial;
+  }
   // vim_mode when keydown only
   if (!handled && !(keyEvent.mask & ibus::Modifier::RELEASE_MASK)) {
     bool isVimBackInCommandMode =
@@ -572,6 +588,8 @@ void RimeWithWeaselHandler::_LoadSchemaSpecificSettings(
   _UpdateUIStyle(&config, m_ui, false);
   SessionStatus& session_status = get_session_status(ipc_id);
   session_status.style = m_ui->style();
+  session_status.candidate_delay =
+      CandidateDelay(&config, m_base_candidate_delay);
   UIStyle& style = session_status.style;
   // load schema color style config
   const int BUF_SIZE = 255;
@@ -782,6 +800,14 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
         .append(L"status.schema_id=")
         .append(status.schema_id ? u8tow(status.schema_id) : std::wstring())
         .append(L"\n");
+    // Optional fields keep the serialized UIStyle compatible with older DLLs.
+    if (is_composing && session_status.candidate_delay > 0) {
+      body.append(L"status.candidate_delay=")
+          .append(std::to_wstring(session_status.candidate_delay))
+          .append(L"\nstatus.input_serial=")
+          .append(std::to_wstring(session_status.input_serial))
+          .append(L"\n");
+    }
     if (m_global_ascii_mode &&
         (session_status.status.is_ascii_mode != status.is_ascii_mode)) {
       for (auto& pair : m_session_status_map) {

@@ -119,6 +119,7 @@ HWND WeaselPanel::hwnd() const {
 void WeaselPanel::_ClearTimers() {
   if (!m_hWnd)
     return;
+  _CancelCandidateTimer();
   if (m_clickTimer) {
     ::KillTimer(m_hWnd, AUTOREV_TIMER);
     m_clickTimer = 0;
@@ -132,7 +133,8 @@ void WeaselPanel::_ClearTimers() {
 void WeaselPanel::ShowWithTimeout(size_t millisec) {
   if (!m_hWnd)
     return;
-  ShowWindow(SW_SHOWNA);
+  _CancelCandidateTimer();
+  _ShowNow(SW_SHOWNA);
   // cancel existing auto-hide timer if any
   if (m_autoHideTimer) {
     ::KillTimer(m_hWnd, m_autoHideTimer);
@@ -146,7 +148,44 @@ bool WeaselPanel::IsCountingDown() const {
   return m_autoHideTimer != 0;
 }
 
+void WeaselPanel::_CancelCandidateTimer() {
+  if (m_candidateDeadline) {
+    ::KillTimer(m_hWnd, CANDIDATE_TIMER);
+    m_candidateDeadline = 0;
+  }
+}
+
+bool WeaselPanel::_DelayCandidates() const {
+  return !m_in_server && !m_preview_mode && m_status.candidate_delay &&
+         m_status.composing && !m_status.disabled && !m_status.ascii_mode &&
+         m_status.schema_id != L".default" && m_ctx.aux.empty();
+}
+
 void WeaselPanel::ShowWindow(int nCmdShow) {
+  if (!m_hWnd)
+    return;
+  if (nCmdShow != SW_HIDE && _DelayCandidates()) {
+    // Blind mode takes precedence. Never make an empty inline panel visible.
+    if (m_style.margin_x < 0 || m_style.margin_y < 0 ||
+        (m_style.inline_preedit && m_ctx.cinfo.candies.empty())) {
+      nCmdShow = SW_HIDE;
+    } else if (!::IsWindowVisible(m_hWnd)) {
+      if (m_candidateDeadline && m_pendingSerial == m_status.input_serial &&
+          m_pendingDelay == m_status.candidate_delay)
+        return;
+      m_pendingSerial = m_status.input_serial;
+      m_pendingDelay = m_status.candidate_delay;
+      m_candidateDeadline = ::GetTickCount64() + m_pendingDelay;
+      if (::SetTimer(m_hWnd, CANDIDATE_TIMER, m_pendingDelay, nullptr))
+        return;
+      // Fall through to immediate display if Windows cannot create a timer.
+    }
+  }
+  _CancelCandidateTimer();
+  _ShowNow(nCmdShow);
+}
+
+void WeaselPanel::_ShowNow(int nCmdShow) {
   if (IsLoaderLockHeld())
     return;
   ::ShowWindow(m_hWnd, nCmdShow);
@@ -1269,6 +1308,22 @@ LRESULT WeaselPanel::MsgHandler(HWND hwnd,
       Refresh();
       return 0;
     case WM_TIMER:
+      if (wParam == CANDIDATE_TIMER) {
+        // KillTimer doesn't remove a WM_TIMER already in the message queue.
+        if (!m_candidateDeadline)
+          return 0;
+        const auto now = ::GetTickCount64();
+        if (now < m_candidateDeadline &&
+            ::SetTimer(m_hWnd, CANDIDATE_TIMER,
+                       static_cast<UINT>(m_candidateDeadline - now), nullptr))
+          return 0;
+        _CancelCandidateTimer();
+        if (_DelayCandidates() && !hide_candidates &&
+            m_pendingSerial == m_status.input_serial &&
+            m_pendingDelay == m_status.candidate_delay)
+          _ShowNow(SW_SHOWNA);
+        return 0;
+      }
       if (wParam == AUTOREV_TIMER) {
         ::KillTimer(m_hWnd, AUTOREV_TIMER);
         m_clickTimer = 0;

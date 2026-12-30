@@ -55,6 +55,10 @@ void UI::UpdateInputPosition(RECT const& rc) {
 void UI::Update(const Context& ctx, const Status& status) {
   if (ctx_ == ctx && status_ == status)
     return;
+  // A visible switcher must not bypass the next schema's first delay.
+  if (status.candidate_delay && status.schema_id != status_.schema_id &&
+      !in_server_)
+    Hide();
   ctx_ = ctx;
   status_ = status;
   if (style_.candidate_abbreviate_length > 0) {

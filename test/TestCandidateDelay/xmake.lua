@@ -1,0 +1,6 @@
+target("TestCandidateDelay")
+  set_kind("binary")
+  add_files("./*.cpp")
+  add_deps("WeaselIPC", "WeaselUI")
+  add_links("oleaut32")
+  add_rules("subcmd")

@@ -4,6 +4,9 @@
 
 #include "Deserializer.h"
 #include "ContextUpdater.h"
+#include <cerrno>
+#include <climits>
+#include <cwchar>
 
 using namespace weasel;
 
@@ -90,7 +93,13 @@ Deserializer::Ptr StatusUpdater::Create(ResponseParser* pTarget) {
   return Deserializer::Ptr(new StatusUpdater(pTarget));
 }
 
-StatusUpdater::StatusUpdater(ResponseParser* pTarget) : Deserializer(pTarget) {}
+StatusUpdater::StatusUpdater(ResponseParser* pTarget) : Deserializer(pTarget) {
+  // An older server or a schema without a delay omits both fields.
+  if (pTarget->p_status) {
+    pTarget->p_status->candidate_delay = 0;
+    pTarget->p_status->input_serial = 0;
+  }
+}
 
 StatusUpdater::~StatusUpdater() {}
 
@@ -103,6 +112,21 @@ void StatusUpdater::Store(Deserializer::KeyType const& k,
 
   if (k[1] == L"schema_id") {
     m_pTarget->p_status->schema_id = value;
+    return;
+  }
+
+  if (k[1] == L"candidate_delay" || k[1] == L"input_serial") {
+    if (value.empty() || value.front() < L'0' || value.front() > L'9')
+      return;
+    wchar_t* end = nullptr;
+    errno = 0;
+    const auto n = std::wcstoul(value.c_str(), &end, 10);
+    if (errno == ERANGE || end != value.data() + value.size())
+      return;
+    if (k[1] == L"candidate_delay")
+      m_pTarget->p_status->candidate_delay = n <= INT_MAX ? n : 0;
+    else
+      m_pTarget->p_status->input_serial = n;
     return;
   }
 

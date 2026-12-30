@@ -27,6 +27,8 @@ struct SessionStatus {
     RIME_STRUCT(RimeStatus, status);
   }
   weasel::UIStyle style;
+  int candidate_delay = 0;
+  unsigned input_serial = 0;
   RimeStatus status;
   bool __synced;
   RimeSessionId session_id;
@@ -108,6 +110,7 @@ class RimeWithWeaselHandler : public weasel::RequestHandler {
   std::string m_last_schema_id;
   std::string m_last_app_name;
   weasel::UIStyle m_base_style;
+  int m_base_candidate_delay = 0;
   std::map<std::string, bool> m_show_notifications;
   std::map<std::string, bool> m_show_notifications_base;
   std::function<void()> _UpdateUICallback;
