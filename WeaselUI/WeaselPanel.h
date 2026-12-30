@@ -21,12 +21,13 @@ class WeaselPanel {
       DestroyIcon(m_iconFull);
   }
   void MoveTo(RECT rc);
-  void Refresh();
+  void Refresh(bool reveal = false);
   void RepositionPreview();
 
   BOOL IsWindow() const;
   void ShowWindow(int nCmdShow);
   void DestroyWindow();
+  void ResetComposition();
   // release all resources associated with this panel (window + shared devices)
   void ReleaseAllResources();
   BOOL Create(HWND parent, bool preview_mode = false);
@@ -44,7 +45,7 @@ class WeaselPanel {
   bool _DrawPreedit(const Text& text, bool isPreedit);
   bool _DrawCandidates();
   bool _ResizeWindow();
-  void _Reposition(bool adj = false);
+  void _Reposition(bool adj = false, bool reveal = false);
   void _TextOut(CRect& rc,
                 const wstring& text,
                 size_t cch,
@@ -131,6 +132,8 @@ class WeaselPanel {
   int m_lastWindowHeight = -1;
   unsigned m_layoutGeneration = 0;
   bool m_refreshPending = false;
+  bool m_revealPending = false;
+  bool m_adjustPending = false;
 
  public:
   void ShowWithTimeout(size_t millisec);

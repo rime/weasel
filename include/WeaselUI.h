@@ -33,6 +33,7 @@ class UI {
   // 界面显隐
   void Show();
   void Hide();
+  void EndComposition();
   void ShowWithTimeout(size_t millisec);
   BOOL IsCountingDown() const;
   BOOL IsShown() const;
@@ -43,7 +44,7 @@ class UI {
   // 置输入焦点位置（光标跟随时移动候选窗）但不重绘
   void UpdateInputPosition(RECT const& rc);
   // 更新界面显示内容
-  void Update(Context const& ctx, Status const& status);
+  void Update(Context const& ctx, Status const& status, bool reveal = false);
   Context& ctx() { return ctx_; }
   Status& status() { return status_; }
   UIStyle& style() { return style_; }
