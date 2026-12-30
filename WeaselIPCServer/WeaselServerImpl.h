@@ -96,11 +96,13 @@ class ServerImpl : public CWindowImpl<ServerImpl, CWindow, ServerWinTraits>
 
  private:
   void _Finailize();
+  void _StopPipeServer();
   template <typename _Resp>
   void HandlePipeMessage(PipeMessage pipe_msg, _Resp resp);
 
   std::unique_ptr<PipeServer> channel;
   std::unique_ptr<boost::thread> pipeThread;
+  HANDLE m_hMutexOneInstance;
   RequestHandler* m_pRequestHandler;  // reference
   std::map<UINT, CommandHandler> m_MenuHandlers;
   std::function<void()> m_trayRefreshCallback;

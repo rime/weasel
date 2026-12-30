@@ -235,49 +235,89 @@ void WeaselTSF::_Reconnect() {
   }
 }
 
-static unsigned int retry = 0;
-
 bool WeaselTSF::_EnsureServerConnected() {
-  if (!m_client.Echo()) {
-    _Reconnect();
-    retry++;
-    if (retry >= 6) {
-      HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerExclusiveMutex");
-      const auto count_server_process = []() -> int {
-        int count = 0;
-        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if (snap == INVALID_HANDLE_VALUE)
-          return 0;
-        PROCESSENTRY32 pe;
-        pe.dwSize = sizeof(pe);
-        if (Process32First(snap, &pe)) {
-          do {
-            if (_wcsicmp(pe.szExeFile, L"WeaselServer.exe") == 0)
-              count++;
-          } while (Process32Next(snap, &pe));
-        }
-        CloseHandle(snap);
-        return count;
-      };
-      if (!m_client.Echo() && GetLastError() != ERROR_ALREADY_EXISTS &&
-          !count_server_process()) {
-        std::wstring dir = _GetRootDir();
-        std::thread th([dir, this]() {
-          ShellExecuteW(NULL, L"open", (dir + L"\\start_service.bat").c_str(),
-                        NULL, dir.c_str(), SW_HIDE);
-          // wait 500ms, then reconnect
-          std::this_thread::sleep_for(std::chrono::milliseconds(500));
-          _Reconnect();
-        });
-        th.detach();
-      }
-      if (hMutex) {
-        CloseHandle(hMutex);
-      }
-      retry = 0;
-    }
-    return (m_client.Echo() != 0);
-  } else {
+  if (m_client.Echo()) {
+    _reconnect_retry = 0;
     return true;
   }
+
+  _Reconnect();
+  if (m_client.Echo()) {
+    _reconnect_retry = 0;
+    return true;
+  }
+
+  ++_reconnect_retry;
+  const ULONGLONG now = GetTickCount64();
+  constexpr ULONGLONG kLaunchCooldownMs = 5000;
+  if (_reconnect_retry >= 2 &&
+      (_last_server_launch_tick == 0 ||
+       (now - _last_server_launch_tick) >= kLaunchCooldownMs)) {
+    HANDLE hMutex = CreateMutexW(NULL, TRUE, L"WeaselDeployerExclusiveMutex");
+    // Save GetLastError() immediately before any other Win32 / IPC calls.
+    const DWORD mutex_err = ::GetLastError();
+    HANDLE hDeployer = OpenMutexW(SYNCHRONIZE, FALSE, L"WeaselDeployerMutex");
+    const bool deployer_active =
+        (mutex_err == ERROR_ALREADY_EXISTS) || (hDeployer != NULL);
+    if (hDeployer) {
+      CloseHandle(hDeployer);
+    }
+
+    const auto count_server_in_session = []() -> int {
+      int count = 0;
+      DWORD cur_session = 0;
+      const bool has_session =
+          ::ProcessIdToSessionId(::GetCurrentProcessId(), &cur_session) != 0;
+      HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+      if (snap == INVALID_HANDLE_VALUE)
+        return 0;
+      PROCESSENTRY32W pe = {};
+      pe.dwSize = sizeof(pe);
+      if (Process32FirstW(snap, &pe)) {
+        do {
+          if (_wcsicmp(pe.szExeFile, L"WeaselServer.exe") == 0) {
+            if (!has_session) {
+              count++;
+            } else {
+              DWORD proc_session = 0;
+              if (::ProcessIdToSessionId(pe.th32ProcessID, &proc_session) &&
+                  proc_session == cur_session) {
+                count++;
+              }
+            }
+          }
+        } while (Process32NextW(snap, &pe));
+      }
+      CloseHandle(snap);
+      return count;
+    };
+
+    const int servers = count_server_in_session();
+    // Launch immediately if no server is running in this session, or attempt
+    // recovery if a running server has failed 6 consecutive reconnects (hung).
+    if (!deployer_active && (servers == 0 || _reconnect_retry >= 6)) {
+      _last_server_launch_tick = now;
+      _reconnect_retry = 0;
+      std::wstring dir = _GetRootDir();
+      // Never capture `this` or call _Reconnect() on a detached worker thread:
+      // PipeChannel's pipe handle is thread-local (TLS) and `this` can be
+      // released while the thread sleeps. The GUI thread will reconnect on the
+      // next keystroke once WeaselServer.exe is up.
+      std::thread th([dir]() {
+        std::wstring server_exe = dir + L"\\WeaselServer.exe";
+        if (GetFileAttributesW(server_exe.c_str()) != INVALID_FILE_ATTRIBUTES) {
+          ShellExecuteW(NULL, L"open", server_exe.c_str(), NULL, dir.c_str(),
+                        SW_SHOWNORMAL);
+        } else {
+          ShellExecuteW(NULL, L"open", (dir + L"\\start_service.bat").c_str(),
+                        NULL, dir.c_str(), SW_HIDE);
+        }
+      });
+      th.detach();
+    }
+    if (hMutex) {
+      CloseHandle(hMutex);
+    }
+  }
+  return false;
 }

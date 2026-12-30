@@ -241,4 +241,6 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   std::shared_ptr<weasel::Context> _pendingUIContext;
   weasel::Status _pendingUIStatus;
   bool _hasPendingUI = false;
+  UINT _reconnect_retry = 0;
+  ULONGLONG _last_server_launch_tick = 0;
 };

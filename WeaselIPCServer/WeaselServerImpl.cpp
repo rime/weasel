@@ -1,6 +1,10 @@
 ﻿#include "stdafx.h"
 #include "WeaselServerImpl.h"
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <mutex>
+#include <set>
 #include <Windows.h>
 #include <resource.h>
 #include <WeaselUtility.h>
@@ -16,11 +20,19 @@ class PipeServer : public PipeChannel<DWORD, PipeMessage> {
 
  public:
   void Listen(ServerHandler const& handler);
+  void Stop();
+  void WaitWorkers(DWORD timeout_ms);
   /* Get a server runner */
   ServerRunner GetServerRunner(ServerHandler const& handler);
 
  private:
   void _ProcessPipeThread(HANDLE pipe, ServerHandler const& handler);
+
+  std::atomic<bool> m_stopping{false};
+  std::mutex m_workers_mutex;
+  std::condition_variable m_workers_cv;
+  std::set<HANDLE> m_active_pipes;
+  int m_active_workers{0};
 };
 }  // namespace weasel
 
@@ -28,8 +40,11 @@ using namespace weasel;
 
 extern CAppModule _Module;
 
+static std::mutex g_api_mutex;
+
 ServerImpl::ServerImpl()
-    : m_pRequestHandler(NULL),
+    : m_hMutexOneInstance(NULL),
+      m_pRequestHandler(NULL),
       m_darkMode(IsUserDarkMode()),
       channel(std::make_unique<PipeServer>(GetPipeName(), sa.get_attr())) {
   m_hUser32Module = GetModuleHandle(_T("user32.dll"));
@@ -37,16 +52,34 @@ ServerImpl::ServerImpl()
 
 ServerImpl::~ServerImpl() {
   _Finailize();
+  if (m_hMutexOneInstance != NULL) {
+    ::CloseHandle(m_hMutexOneInstance);
+    m_hMutexOneInstance = NULL;
+  }
+}
+
+void ServerImpl::_StopPipeServer() {
+  {
+    std::lock_guard guard(g_api_mutex);
+    m_pRequestHandler = nullptr;
+  }
+  if (channel != nullptr) {
+    channel->Stop();
+  }
+  if (pipeThread != nullptr) {
+    pipeThread->interrupt();
+    if (pipeThread->joinable()) {
+      pipeThread->join();
+    }
+    pipeThread = nullptr;
+  }
+  if (channel != nullptr) {
+    channel->WaitWorkers(1500);
+  }
 }
 
 void ServerImpl::_Finailize() {
-  if (pipeThread != nullptr) {
-    pipeThread->interrupt();
-    pipeThread = nullptr;
-  } else {
-    // avoid finalize again
-    return;
-  }
+  _StopPipeServer();
 
   if (IsWindow()) {
     DestroyWindow();
@@ -59,7 +92,10 @@ LRESULT ServerImpl::OnColorChange(UINT uMsg,
                                   BOOL& bHandled) {
   if (IsUserDarkMode() != m_darkMode) {
     m_darkMode = IsUserDarkMode();
-    m_pRequestHandler->UpdateColorTheme(m_darkMode);
+    std::lock_guard guard(g_api_mutex);
+    if (m_pRequestHandler) {
+      m_pRequestHandler->UpdateColorTheme(m_darkMode);
+    }
   }
   return 0;
 }
@@ -100,9 +136,15 @@ LRESULT ServerImpl::OnEndSystemSession(UINT uMsg,
                                        WPARAM wParam,
                                        LPARAM lParam,
                                        BOOL& bHandled) {
-  if (m_pRequestHandler) {
-    m_pRequestHandler->Finalize();
+  RequestHandler* handler = nullptr;
+  {
+    std::lock_guard guard(g_api_mutex);
+    handler = m_pRequestHandler;
     m_pRequestHandler = nullptr;
+  }
+  _StopPipeServer();
+  if (handler) {
+    handler->Finalize();
   }
   return 0;
 }
@@ -113,12 +155,22 @@ LRESULT ServerImpl::OnCommand(UINT uMsg,
                               BOOL& bHandled) {
   UINT uID = LOWORD(wParam);
   switch (uID) {
-    case ID_WEASELTRAY_ENABLE_ASCII:
-      m_pRequestHandler->SetOption(lParam, "ascii_mode", true);
+    case ID_WEASELTRAY_ENABLE_ASCII: {
+      std::lock_guard guard(g_api_mutex);
+      if (m_pRequestHandler) {
+        m_pRequestHandler->SetOption(static_cast<DWORD>(lParam), "ascii_mode",
+                                     true);
+      }
       return 0;
-    case ID_WEASELTRAY_DISABLE_ASCII:
-      m_pRequestHandler->SetOption(lParam, "ascii_mode", false);
+    }
+    case ID_WEASELTRAY_DISABLE_ASCII: {
+      std::lock_guard guard(g_api_mutex);
+      if (m_pRequestHandler) {
+        m_pRequestHandler->SetOption(static_cast<DWORD>(lParam), "ascii_mode",
+                                     false);
+      }
       return 0;
+    }
     default:;
   }
 
@@ -147,22 +199,62 @@ LRESULT ServerImpl::OnServiceNotifyMessage(UINT uMsg,
 DWORD ServerImpl::OnCommand(WEASEL_IPC_COMMAND uMsg,
                             DWORD wParam,
                             DWORD lParam) {
-  BOOL handled = TRUE;
-  OnCommand(uMsg, wParam, lParam, handled);
-  return handled;
+  // Called from HandlePipeMessage while g_api_mutex is already held.
+  UINT uID = LOWORD(wParam);
+  switch (uID) {
+    case ID_WEASELTRAY_ENABLE_ASCII:
+      if (m_pRequestHandler) {
+        m_pRequestHandler->SetOption(lParam, "ascii_mode", true);
+      }
+      return TRUE;
+    case ID_WEASELTRAY_DISABLE_ASCII:
+      if (m_pRequestHandler) {
+        m_pRequestHandler->SetOption(lParam, "ascii_mode", false);
+      }
+      return TRUE;
+    default:;
+  }
+  std::map<UINT, CommandHandler>::iterator it = m_MenuHandlers.find(uID);
+  if (it == m_MenuHandlers.end()) {
+    return FALSE;
+  }
+  it->second();
+  return TRUE;
 }
 
 HWND ServerImpl::Start() {
   std::wstring instanceName = L"(WEASEL)Furandōru-Sukāretto-";
   instanceName += getUsername();
-  HANDLE hMutexOneInstance = ::CreateMutex(NULL, FALSE, instanceName.c_str());
-  bool areYouOK = (::GetLastError() == ERROR_ALREADY_EXISTS ||
-                   ::GetLastError() == ERROR_ACCESS_DENIED);
+  // Retry briefly on ERROR_ALREADY_EXISTS in case a previous WeaselServer
+  // instance is still finishing LevelDB teardown during a restart.
+  HANDLE hMutex = NULL;
+  DWORD lastErr = ERROR_SUCCESS;
+  for (int attempt = 0; attempt < 20; ++attempt) {
+    hMutex = ::CreateMutex(NULL, FALSE, instanceName.c_str());
+    lastErr = ::GetLastError();
+    if (hMutex != NULL && lastErr != ERROR_ALREADY_EXISTS) {
+      break;
+    }
+    if (hMutex != NULL) {
+      ::CloseHandle(hMutex);
+      hMutex = NULL;
+    }
+    if (lastErr == ERROR_ACCESS_DENIED) {
+      break;
+    }
+    ::Sleep(100);
+  }
 
-  if (areYouOK) {
-    LOG(ERROR) << "another WeaselServer instance is already running";
+  if (hMutex == NULL || lastErr == ERROR_ALREADY_EXISTS ||
+      lastErr == ERROR_ACCESS_DENIED) {
+    LOG(ERROR) << "another WeaselServer instance is already running (error="
+               << lastErr << ")";
+    if (hMutex != NULL) {
+      ::CloseHandle(hMutex);
+    }
     return 0;  // assure single instance
   }
+  m_hMutexOneInstance = hMutex;
 
   HWND hwnd = Create(NULL);
   if (!hwnd)
@@ -178,8 +270,6 @@ int ServerImpl::Stop() {
   return 0;
 }
 
-static std::mutex g_api_mutex;
-
 int ServerImpl::Run() {
   // This workaround causes a VC internal error:
   // void PipeServer::Listen(ServerHandler handler);
@@ -189,15 +279,22 @@ int ServerImpl::Run() {
   //
   auto listener = [this](PipeMessage msg, PipeServer::Respond resp) -> void {
     std::lock_guard guard(g_api_mutex);
-    HandlePipeMessage(msg, resp);
+    if (m_pRequestHandler) {
+      HandlePipeMessage(msg, resp);
+    } else {
+      resp(0);
+    }
   };
   pipeThread = std::make_unique<boost::thread>(
-      [this, &listener]() { channel->Listen(listener); });
+      [this, listener]() { channel->Listen(listener); });
 
   CMessageLoop theLoop;
   _Module.AddMessageLoop(&theLoop);
   int nRet = theLoop.Run();
   _Module.RemoveMessageLoop();
+  // Stop accepting new IPC requests and drain active worker threads BEFORE
+  // WeaselServerApp::Run() finalizes librime and destroys WeaselUI.
+  _StopPipeServer();
   return nRet;
 }
 
@@ -421,15 +518,59 @@ void ServerImpl::HandlePipeMessage(PipeMessage pipe_msg, _Resp resp) {
 PipeServer::PipeServer(std::wstring&& pn_cmd, SECURITY_ATTRIBUTES* s)
     : PipeChannel(std::move(pn_cmd), s) {}
 
+void PipeServer::Stop() {
+  m_stopping.store(true);
+  // Unblock a synchronous ConnectNamedPipe() call in Listen().
+  HANDLE hWake = ::CreateFileW(pname.c_str(), GENERIC_READ | GENERIC_WRITE, 0,
+                               NULL, OPEN_EXISTING, 0, NULL);
+  if (hWake != INVALID_HANDLE_VALUE) {
+    ::CloseHandle(hWake);
+  }
+  // Cancel blocking ReadFile() on all active client pipe worker threads.
+  std::lock_guard<std::mutex> lock(m_workers_mutex);
+  for (HANDLE h : m_active_pipes) {
+    if (!_Invalid(h)) {
+      ::CancelIoEx(h, NULL);
+      ::DisconnectNamedPipe(h);
+    }
+  }
+}
+
+void PipeServer::WaitWorkers(DWORD timeout_ms) {
+  std::unique_lock<std::mutex> lock(m_workers_mutex);
+  m_workers_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                        [this]() { return m_active_workers == 0; });
+}
+
 void PipeServer::Listen(ServerHandler const& handler) {
-  for (;;) {
+  while (!m_stopping.load()) {
     HANDLE pipe = INVALID_HANDLE_VALUE;
     try {
       boost::this_thread::interruption_point();
       pipe = _ConnectServerPipe(pname);
-      boost::thread th(
-          [&handler, pipe, this] { _ProcessPipeThread(pipe, handler); });
-    } catch (DWORD ex) {
+      if (m_stopping.load()) {
+        _FinalizePipe(pipe);
+        break;
+      }
+      {
+        std::lock_guard<std::mutex> lock(m_workers_mutex);
+        ++m_active_workers;
+        m_active_pipes.insert(pipe);
+      }
+      try {
+        boost::thread th(
+            [handler, pipe, this] { _ProcessPipeThread(pipe, handler); });
+        th.detach();
+      } catch (...) {
+        {
+          std::lock_guard<std::mutex> lock(m_workers_mutex);
+          m_active_pipes.erase(pipe);
+          --m_active_workers;
+        }
+        m_workers_cv.notify_all();
+        _FinalizePipe(pipe);
+      }
+    } catch (DWORD /* ex */) {
       _FinalizePipe(pipe);
     }
     boost::this_thread::interruption_point();
@@ -438,19 +579,32 @@ void PipeServer::Listen(ServerHandler const& handler) {
 
 PipeServer::ServerRunner PipeServer::GetServerRunner(
     ServerHandler const& handler) {
-  return [&handler, this]() { Listen(handler); };
+  return [handler, this]() { Listen(handler); };
 }
 
 void PipeServer::_ProcessPipeThread(HANDLE pipe, ServerHandler const& handler) {
+  HANDLE active_pipe = pipe;
   try {
-    for (;;) {
+    while (!m_stopping.load()) {
       Res msg;
       _Receive(pipe, &msg, sizeof(msg));
+      if (m_stopping.load()) {
+        break;
+      }
       handler(msg, [this, pipe](Msg resp) { _Send(pipe, resp); });
     }
   } catch (...) {
-    _FinalizePipe(pipe);
   }
+  {
+    std::lock_guard<std::mutex> lock(m_workers_mutex);
+    m_active_pipes.erase(active_pipe);
+  }
+  _FinalizePipe(pipe);
+  {
+    std::lock_guard<std::mutex> lock(m_workers_mutex);
+    --m_active_workers;
+  }
+  m_workers_cv.notify_all();
 }
 
 // weasel::Server
