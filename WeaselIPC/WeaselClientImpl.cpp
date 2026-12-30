@@ -5,7 +5,12 @@
 using namespace weasel;
 
 ClientImpl::ClientImpl()
-    : session_id(0), channel(GetPipeName()), is_ime(false) {
+    : session_id(0),
+      channel(GetPipeName()),
+      is_ime(false),
+      last_compressed_rect(0),
+      last_rect_session_id(0),
+      has_last_rect(false) {
   _InitializeClientInfo();
 }
 
@@ -48,6 +53,7 @@ bool ClientImpl::Connect(ServerLauncher const& launcher) {
 void ClientImpl::Disconnect() {
   if (_Active())
     EndSession();
+  has_last_rect = false;
   channel.Disconnect();
 }
 
@@ -126,15 +132,24 @@ void ClientImpl::UpdateInputPosition(RECT const& rc) {
   int height = max(0, min(127, (rc.bottom - rc.top) >> hi_res));
   DWORD compressed_rect = ((hi_res & 0x01) << 31) | ((height & 0x7f) << 24) |
                           ((top & 0xfff) << 12) | (left & 0xfff);
+  if (has_last_rect && last_rect_session_id == session_id &&
+      last_compressed_rect == compressed_rect) {
+    return;
+  }
+  last_compressed_rect = compressed_rect;
+  last_rect_session_id = session_id;
+  has_last_rect = true;
   _SendMessage(WEASEL_IPC_UPDATE_INPUT_POS, compressed_rect, session_id);
 }
 
 void ClientImpl::FocusIn() {
+  has_last_rect = false;
   DWORD client_caps = 0; /* TODO */
   _SendMessage(WEASEL_IPC_FOCUS_IN, client_caps, session_id);
 }
 
 void ClientImpl::FocusOut() {
+  has_last_rect = false;
   _SendMessage(WEASEL_IPC_FOCUS_OUT, 0, session_id);
 }
 
@@ -146,12 +161,14 @@ void ClientImpl::StartSession() {
   if (_Active() && Echo())
     return;
 
+  has_last_rect = false;
   _WriteClientInfo();
   UINT ret = _SendMessage(WEASEL_IPC_START_SESSION, 0, 0);
   session_id = ret;
 }
 
 void ClientImpl::EndSession() {
+  has_last_rect = false;
   _SendMessage(WEASEL_IPC_END_SESSION, 0, session_id);
   session_id = 0;
 }
@@ -197,6 +214,7 @@ LRESULT ClientImpl::_SendMessage(WEASEL_IPC_COMMAND Msg,
     PipeMessage req{Msg, wParam, lParam};
     return channel.Transact(req);
   } catch (DWORD /* ex */) {
+    channel.Disconnect();
     return 0;
   }
 }
@@ -278,6 +296,10 @@ void Client::TrayCommand(UINT menuId) {
 
 bool Client::Echo() {
   return m_pImpl->Echo();
+}
+
+bool Client::Connected() const {
+  return m_pImpl->Connected();
 }
 
 bool Client::GetResponseData(ResponseHandler handler) {

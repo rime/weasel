@@ -97,6 +97,7 @@ STDMETHODIMP WeaselTSF::Activate(ITfThreadMgr* pThreadMgr,
 }
 
 STDMETHODIMP WeaselTSF::Deactivate() {
+  _last_ipc_ok_tick = 0;
   m_client.EndSession();
 
   _InitTextEditSink(com_ptr<ITfDocumentMgr>());
@@ -225,6 +226,7 @@ STDMETHODIMP WeaselTSF::OnActivated(REFCLSID clsid,
 }
 
 void WeaselTSF::_Reconnect() {
+  _last_ipc_ok_tick = 0;
   m_client.Disconnect();
   m_client.Connect(NULL);
   m_client.StartSession();
@@ -233,12 +235,21 @@ void WeaselTSF::_Reconnect() {
   if (ok) {
     _UpdateLanguageBar(_status);
   }
+  if (m_client.Connected()) {
+    _last_ipc_ok_tick = GetTickCount64();
+  }
 }
 
 static unsigned int retry = 0;
 
 bool WeaselTSF::_EnsureServerConnected() {
+  ULONGLONG now = GetTickCount64();
+  if (_last_ipc_ok_tick != 0 && (now - _last_ipc_ok_tick) < 1000 &&
+      m_client.Connected()) {
+    return true;
+  }
   if (!m_client.Echo()) {
+    _last_ipc_ok_tick = 0;
     _Reconnect();
     retry++;
     if (retry >= 6) {
@@ -276,8 +287,13 @@ bool WeaselTSF::_EnsureServerConnected() {
       }
       retry = 0;
     }
-    return (m_client.Echo() != 0);
+    bool ok = (m_client.Echo() != 0);
+    if (ok) {
+      _last_ipc_ok_tick = GetTickCount64();
+    }
+    return ok;
   } else {
+    _last_ipc_ok_tick = now;
     return true;
   }
 }

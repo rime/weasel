@@ -96,8 +96,7 @@ class ServerImpl : public CWindowImpl<ServerImpl, CWindow, ServerWinTraits>
 
  private:
   void _Finailize();
-  template <typename _Resp>
-  void HandlePipeMessage(PipeMessage pipe_msg, _Resp resp);
+  DWORD HandlePipeMessage(PipeMessage pipe_msg);
 
   std::unique_ptr<PipeServer> channel;
   std::unique_ptr<boost::thread> pipeThread;
@@ -105,6 +104,7 @@ class ServerImpl : public CWindowImpl<ServerImpl, CWindow, ServerWinTraits>
   std::map<UINT, CommandHandler> m_MenuHandlers;
   std::function<void()> m_trayRefreshCallback;
   HMODULE m_hUser32Module;
+  BOOL(WINAPI* m_pPhysicalToLogicalPointForPerMonitorDPI)(HWND, LPPOINT);
   SecurityAttribute sa;
   BOOL m_darkMode;
 };
