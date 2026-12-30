@@ -10,6 +10,23 @@ void HorizontalLayout::DoLayout() {
   /* calc mark_text sizes */
   int base_offset = _CalcMarkMetrics(false);
 
+  // Explicit linespacing/baseline keeps the legacy per-role alignment.
+  const bool auto_line_box = !(_style.linespacing && _style.baseline);
+  const int shared_baseline = auto_line_box
+                                  ? MAX(_candidateLabelLineMetrics.baseline,
+                                        _candidateTextLineMetrics.baseline,
+                                        _candidateCommentLineMetrics.baseline)
+                                  : 0;
+  const int label_below =
+      _candidateLabelLineMetrics.height - _candidateLabelLineMetrics.baseline;
+  const int text_below =
+      _candidateTextLineMetrics.height - _candidateTextLineMetrics.baseline;
+  const int comment_below = _candidateCommentLineMetrics.height -
+                            _candidateCommentLineMetrics.baseline;
+  const int shared_below =
+      auto_line_box ? MAX(label_below, text_below, comment_below) : 0;
+  const int stable_row_height = shared_baseline + shared_below;
+
   // calc page indicator
   int pgw = 0, pgh = 0;
   _CalcPageIndicator(false, pgw, pgh);
@@ -31,6 +48,8 @@ void HorizontalLayout::DoLayout() {
   std::vector<int> height_of_rows(candidates_count);
   std::vector<int> row_of_candidate(candidates_count);
   std::vector<int> mintop_of_rows(candidates_count);
+  std::vector<int> blocktop_of_rows(candidates_count, INT_MAX);
+  std::vector<int> blockbottom_of_rows(candidates_count);
   // only when there are candidates
   if (candidates_count) {
     w = offsetX + real_margin_x;
@@ -42,16 +61,24 @@ void HorizontalLayout::DoLayout() {
         w += base_offset;
       /* Label */
       const auto& labelSize = _candidateLabelSizes[i];
-      _candidateLabelRects[i].SetRect(w, height, w + labelSize.cx,
-                                      height + labelSize.cy);
+      const int label_top =
+          auto_line_box
+              ? height + shared_baseline - _candidateLabelLineMetrics.baseline
+              : height;
+      _candidateLabelRects[i].SetRect(w, label_top, w + labelSize.cx,
+                                      label_top + labelSize.cy);
       w += labelSize.cx;
       current_cand_width += labelSize.cx;
 
       /* Text */
       w += _style.hilite_spacing;
       const auto& textSize = _candidateTextSizes[i];
-      _candidateTextRects[i].SetRect(w, height, w + textSize.cx,
-                                     height + textSize.cy);
+      const int text_top =
+          auto_line_box
+              ? height + shared_baseline - _candidateTextLineMetrics.baseline
+              : height;
+      _candidateTextRects[i].SetRect(w, text_top, w + textSize.cx,
+                                     text_top + textSize.cy);
       w += textSize.cx;
       current_cand_width += (textSize.cx + _style.hilite_spacing);
 
@@ -62,12 +89,24 @@ void HorizontalLayout::DoLayout() {
       if (!comments.at(i).str.empty() && cmtFontValid && cmtFontNotTrans) {
         const auto& commentSize = _candidateCommentSizes[i];
         w += _style.hilite_spacing;
-        _candidateCommentRects[i].SetRect(w, height, w + commentSize.cx,
-                                          height + commentSize.cy);
+        const int comment_top = auto_line_box
+                                    ? height + shared_baseline -
+                                          _candidateCommentLineMetrics.baseline
+                                    : height;
+        _candidateCommentRects[i].SetRect(w, comment_top, w + commentSize.cx,
+                                          comment_top + commentSize.cy);
         w += commentSize.cx;
         current_cand_width += (commentSize.cx + _style.hilite_spacing);
-      } else /* Used for highlighted candidate calculation below */
-        _candidateCommentRects[i].SetRect(w, height, w, height + textSize.cy);
+      } else /* Used for highlighted candidate calculation below */ {
+        const int comment_top = auto_line_box
+                                    ? height + shared_baseline -
+                                          _candidateCommentLineMetrics.baseline
+                                    : height;
+        _candidateCommentRects[i].SetRect(
+            w, comment_top, w,
+            comment_top + (auto_line_box ? _candidateCommentLineMetrics.height
+                                         : textSize.cy));
+      }
 
       int base_left = (i == id) ? _candidateLabelRects[i].left - base_offset
                                 : _candidateLabelRects[i].left;
@@ -99,11 +138,25 @@ void HorizontalLayout::DoLayout() {
         max_width_of_rows = MAX(max_width_of_rows, w);
       // calculate height of current row is the max of three rects
       mintop_of_rows[row_cnt] = height;
-      height_of_rows[row_cnt] = MAX(
-          height_of_rows[row_cnt], _candidateLabelRects[i].Height(),
-          _candidateTextRects[i].Height(), _candidateCommentRects[i].Height());
+      height_of_rows[row_cnt] =
+          MAX(height_of_rows[row_cnt], stable_row_height,
+              _candidateLabelRects[i].bottom - mintop_of_rows[row_cnt],
+              _candidateTextRects[i].bottom - mintop_of_rows[row_cnt],
+              _candidateCommentRects[i].bottom - mintop_of_rows[row_cnt]);
       // set row info of current candidate
       row_of_candidate[i] = row_cnt;
+    }
+
+    // Align a whole row once; aligning each candidate by its own height would
+    // move shorter, wrapped candidates off the shared baseline.
+    for (auto i = 0; i < candidates_count && i < MAX_CANDIDATES_COUNT; ++i) {
+      const int row = row_of_candidate[i];
+      blocktop_of_rows[row] =
+          MIN(blocktop_of_rows[row], _candidateLabelRects[i].top,
+              _candidateTextRects[i].top, _candidateCommentRects[i].top);
+      blockbottom_of_rows[row] =
+          MAX(blockbottom_of_rows[row], _candidateLabelRects[i].bottom,
+              _candidateTextRects[i].bottom, _candidateCommentRects[i].bottom);
     }
 
     // reposition for alignment, exp when rect height not equal to
@@ -116,7 +169,24 @@ void HorizontalLayout::DoLayout() {
           base_left, mintop_of_rows[row_of_candidate[i]],
           _candidateCommentRects[i].right,
           mintop_of_rows[row_of_candidate[i]] + height_of_current_raw);
-      if (_style.align_type != UIStyle::ALIGN_TOP) {
+      if (auto_line_box) {
+        // All roles and candidates in a row share the style baseline.
+        // Alignment moves the whole row group once instead of re-centering
+        // each font.
+        int shift = 0;
+        const int row = row_of_candidate[i];
+        const int block_height =
+            blockbottom_of_rows[row] - blocktop_of_rows[row];
+        if (_style.align_type == UIStyle::ALIGN_CENTER)
+          shift = (height_of_current_raw - block_height) / 2;
+        else if (_style.align_type == UIStyle::ALIGN_BOTTOM)
+          shift = height_of_current_raw - block_height;
+        if (shift) {
+          _candidateLabelRects[i].OffsetRect(0, shift);
+          _candidateTextRects[i].OffsetRect(0, shift);
+          _candidateCommentRects[i].OffsetRect(0, shift);
+        }
+      } else if (_style.align_type != UIStyle::ALIGN_TOP) {
         int ol = 0, ot = 0, oc = 0;
         if (_style.align_type == UIStyle::ALIGN_CENTER) {
           ol = (height_of_current_raw - _candidateLabelRects[i].Height()) / 2;
