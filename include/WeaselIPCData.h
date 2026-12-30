@@ -429,11 +429,10 @@ struct UIStyle {
         nextpage_color != st.nextpage_color || client_caps != st.client_caps);
   }
 };
-}  // namespace weasel
-namespace boost {
-namespace serialization {
-template <typename Archive>
-void serialize(Archive& ar, weasel::UIStyle& s, const unsigned int version) {
+
+// 0.17.4 and 0.18.0 used the same Boost class version for two layouts.
+template <bool HasVerticalDirection, typename Archive>
+void SerializeStyleFields(Archive& ar, UIStyle& s) {
   ar & s.font_face;
   ar & s.label_font_face;
   ar & s.comment_font_face;
@@ -460,7 +459,8 @@ void serialize(Archive& ar, weasel::UIStyle& s, const unsigned int version) {
   ar & s.layout_type;
   ar & s.vertical_text_left_to_right;
   ar & s.vertical_text_with_wrap;
-  ar & s.vertical_right_to_left;
+  if constexpr (HasVerticalDirection)
+    ar & s.vertical_right_to_left;
   ar & s.paging_on_scroll;
   ar & s.min_width;
   ar & s.max_width;
@@ -507,6 +507,14 @@ void serialize(Archive& ar, weasel::UIStyle& s, const unsigned int version) {
   ar & s.client_caps;
   ar & s.baseline;
   ar & s.linespacing;
+}
+
+}  // namespace weasel
+namespace boost {
+namespace serialization {
+template <typename Archive>
+void serialize(Archive& ar, weasel::UIStyle& s, const unsigned int version) {
+  weasel::SerializeStyleFields<true>(ar, s);
 }
 
 template <typename Archive>

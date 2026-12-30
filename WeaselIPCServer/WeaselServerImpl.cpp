@@ -4,6 +4,7 @@
 #include <Windows.h>
 #include <resource.h>
 #include <WeaselUtility.h>
+#include <WeaselServerVersion.h>
 
 namespace weasel {
 class PipeServer : public PipeChannel<DWORD, PipeMessage> {
@@ -441,11 +442,42 @@ PipeServer::ServerRunner PipeServer::GetServerRunner(
   return [&handler, this]() { Listen(handler); };
 }
 
+// Older launchers request shutdown repeatedly before taking over. Reply on
+// the same pipe without stopping, so their bounded restart loop can exit.
+// This is version arbitration, not authentication of IPC clients.
+static bool OlderServerLauncher(HANDLE pipe) {
+  ULONG pid = 0;
+  if (!GetNamedPipeClientProcessId(pipe, &pid) || pid == GetCurrentProcessId())
+    return false;
+  HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!process)
+    return false;
+  wchar_t image[MAX_PATH], self[MAX_PATH];
+  DWORD size = _countof(image);
+  BOOL found = QueryFullProcessImageNameW(process, 0, image, &size);
+  CloseHandle(process);
+  DWORD length = GetModuleFileNameW(nullptr, self, _countof(self));
+  if (!found || !length || length >= _countof(self) || !_wcsicmp(image, self))
+    return false;
+  const std::filesystem::path peer(image);
+  if (_wcsicmp(peer.filename().c_str(), L"WeaselServer.exe") ||
+      peer.root_name().native().size() != 2 ||
+      GetDriveTypeW(peer.root_path().c_str()) != DRIVE_FIXED)
+    return false;
+  const auto version = ServerFileVersion(peer);
+  return version && version < ServerFileVersion(self);
+}
+
 void PipeServer::_ProcessPipeThread(HANDLE pipe, ServerHandler const& handler) {
   try {
     for (;;) {
       Res msg;
       _Receive(pipe, &msg, sizeof(msg));
+      if (msg.Msg == WEASEL_IPC_SHUTDOWN_SERVER && OlderServerLauncher(pipe)) {
+        Msg denied = ERROR_REVISION_MISMATCH;
+        _Send(pipe, denied);
+        continue;
+      }
       handler(msg, [this, pipe](Msg resp) { _Send(pipe, resp); });
     }
   } catch (...) {

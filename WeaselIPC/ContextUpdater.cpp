@@ -71,10 +71,10 @@ void ContextUpdater::_StoreText(Text& target,
 void ContextUpdater::_StoreCand(Deserializer::KeyType k,
                                 std::wstring const& value) {
   CandidateInfo& cinfo = m_pTarget->p_context->cinfo;
-  std::wstringstream ss(value);
-  boost::archive::text_wiarchive ia(ss);
-
-  TryDeserialize(ia, cinfo);
+  if (!TryDeserialize<CandidateInfo>(value, cinfo)) {
+    OutputDebugStringW(L"Weasel: invalid candidate response\n");
+    return;
+  }
 
   for (auto& cand : cinfo.candies)
     cand.str = unescape_string(cand.str);

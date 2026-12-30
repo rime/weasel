@@ -35,6 +35,32 @@ function Get-LanguageState($languages = (Get-WinUserLanguageList)) {
     }) -join ';'
 }
 
+function Assert-InstalledComponents([string]$Root) {
+  $server = Join-Path $Root 'WeaselServer.exe'
+  $run = Get-ItemPropertyValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name WeaselServer
+  if ($run.Trim('"') -ne $server) { throw 'Run entry does not point at the installed server.' }
+  if ($env:PROCESSOR_ARCHITECTURE -eq 'AMD64') {
+    foreach ($pair in @(@('weaselx64.dll', 'System32'), @('weasel.dll', 'SysWOW64'))) {
+      $src = Join-Path $Root $pair[0]
+      $dst = Join-Path $env:WINDIR ($pair[1] + '\weasel.dll')
+      if ((Get-FileHash -LiteralPath $src).Hash -ne (Get-FileHash -LiteralPath $dst).Hash) {
+        throw "Installed DLL differs from package: $dst"
+      }
+    }
+  }
+  $session = (Get-Process -Id $PID).SessionId
+  for ($i = 0; $i -lt 40; $i++) {
+    $running = @(Get-Process WeaselServer -ErrorAction SilentlyContinue |
+      Where-Object { $_.SessionId -eq $session })
+    if ($running.Count -eq 1 -and $running[0].Path -eq $server) {
+      Invoke-Setup $server '/check-ready'
+      return
+    }
+    Start-Sleep -Milliseconds 250
+  }
+  throw 'Expected exactly one server from the installed version in this session.'
+}
+
 $originalLanguages = Get-WinUserLanguageList
 $originalDisplayLanguage = Get-WinUILanguageOverride
 $originalInputMethod = Get-WinDefaultInputMethodOverride
@@ -53,6 +79,7 @@ try {
   }
 
   $installDirectory = (Get-ItemProperty $registryPath).WeaselRoot
+  Assert-InstalledComponents $installDirectory
   $setup = Join-Path $installDirectory 'WeaselSetup.exe'
   # /i must replace system DLLs even though the previous TSF install remains.
   Remove-ItemProperty $registryPath -Name WeaselRoot
@@ -84,6 +111,7 @@ try {
     $inputMethod = Get-WinDefaultInputMethodOverride
 
     Invoke-Setup $Installer '/S'
+    Assert-InstalledComponents (Get-ItemProperty $registryPath).WeaselRoot
 
     if ((Get-LanguageState) -ne $expected) {
       throw ('Upgrade changed input methods. Before: ' + $expected +
