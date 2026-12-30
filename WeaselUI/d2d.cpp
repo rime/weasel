@@ -92,7 +92,11 @@ HRESULT DeviceResources::EnsureInitialized() {
       reinterpret_cast<void**>(dxFactory.ReleaseAndGetAddressOf()));
   if (FAILED(hr))
     return hr;
+#ifdef _DEBUG
   D2D1_FACTORY_OPTIONS const options = {D2D1_DEBUG_LEVEL_INFORMATION};
+#else
+  D2D1_FACTORY_OPTIONS const options = {D2D1_DEBUG_LEVEL_NONE};
+#endif
   hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, options,
                          d2Factory.ReleaseAndGetAddressOf());
   if (FAILED(hr))
