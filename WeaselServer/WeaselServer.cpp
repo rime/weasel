@@ -3,6 +3,7 @@
 //	WTL MessageLoop 封装了消息循环. 实现了 getmessage/dispatchmessage....
 
 #include "stdafx.h"
+#include "StartupShortcut.h"
 #include "resource.h"
 #include "WeaselService.h"
 #include <WeaselIPC.h>
@@ -22,6 +23,15 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
                      HINSTANCE /*hPrevInstance*/,
                      LPTSTR lpstrCmdLine,
                      int nCmdShow) {
+  // Keep this installer probe read-only: do not start or contact the service.
+  if (!wcscmp(L"/check-startup-link", lpstrCmdLine)) {
+    if (FAILED(CoInitialize(nullptr)))
+      return 0;
+    const bool found = weasel::HasOtherUserStartupServer();
+    CoUninitialize();
+    return found ? 1 : 0;
+  }
+
   LoadWeaselLogLevelFromRegistry();
   LANGID langId = get_language_id();
   SetThreadUILanguage(langId);
