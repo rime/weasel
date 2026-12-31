@@ -182,6 +182,7 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   BOOL _InitLanguageBar();
   void _UninitLanguageBar();
   void _UpdateLanguageBar(weasel::Status stat);
+  void _ScheduleLanguageBarUpdate();
   void _ShowLanguageBar(BOOL show);
   void _EnableLanguageBar(BOOL enable);
 
@@ -189,12 +190,22 @@ class WeaselTSF : public ITfTextInputProcessorEx,
 
   void _DeleteCandidateList();
 
+  friend class CUpdateLangBarEditSession;
   BOOL _InitCompartment();
   void _UninitCompartment();
   HRESULT _HandleCompartment(REFGUID guidCompartment);
 
   void _Reconnect();
   std::wstring _GetRootDir();
+
+  BOOL _InitDeferredWindow();
+  void _UninitDeferredWindow();
+  static LRESULT CALLBACK _DeferredWndProc(HWND hWnd,
+                                           UINT msg,
+                                           WPARAM wParam,
+                                           LPARAM lParam);
+  HWND _hDeferredMsgWnd = nullptr;
+  static constexpr UINT WM_WEASEL_DEFERRED_UPDATE = WM_APP + 100;
 
   bool isImmersive() const {
     return (_activateFlags & TF_TMF_IMMERSIVEMODE) != 0;
@@ -238,6 +249,7 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   BOOL _async_edit = false;
   BOOL _committed = false;
   BOOL _isToOpenClose = false;
+  BOOL _updatingLanguageBar = false;
   std::shared_ptr<weasel::Context> _pendingUIContext;
   weasel::Status _pendingUIStatus;
   bool _hasPendingUI = false;

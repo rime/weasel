@@ -1,11 +1,25 @@
 #include "stdafx.h"
 #include "WeaselTSF.h"
 #include "Compartment.h"
+#include "EditSession.h"
 #include <resource.h>
 #include <functional>
 #include "ResponseParser.h"
 #include "CandidateList.h"
 #include "LanguageBar.h"
+
+class CUpdateLangBarEditSession : public CEditSession {
+ public:
+  CUpdateLangBarEditSession(com_ptr<WeaselTSF> pTextService,
+                            com_ptr<ITfContext> pContext)
+      : CEditSession(pTextService, pContext) {}
+
+  /* ITfEditSession */
+  STDMETHODIMP DoEditSession(TfEditCookie ec) override {
+    _pTextService->_UpdateLanguageBar(_pTextService->_status);
+    return S_OK;
+  }
+};
 
 STDMETHODIMP CCompartmentEventSink::QueryInterface(REFIID riid,
                                                    _Outptr_ void** ppvObj) {
@@ -181,33 +195,33 @@ HRESULT WeaselTSF::_GetCompartmentDWORD(DWORD& value, const GUID guid) {
   HRESULT hr = E_FAIL;
   com_ptr<ITfCompartmentMgr> pComMgr;
   if (_pThreadMgr->QueryInterface(&pComMgr) == S_OK) {
-    ITfCompartment* pCompartment;
+    com_ptr<ITfCompartment> pCompartment;
     if (pComMgr->GetCompartment(guid, &pCompartment) == S_OK) {
       VARIANT var;
       if (pCompartment->GetValue(&var) == S_OK) {
-        if (var.vt == VT_I4)
+        if (var.vt == VT_I4) {
           value = var.lVal;
-        else
+          hr = S_OK;
+        } else {
           hr = S_FALSE;
+        }
       }
     }
-    pCompartment->Release();
   }
   return hr;
 }
 
 HRESULT WeaselTSF::_SetCompartmentDWORD(const DWORD& value, const GUID guid) {
-  HRESULT hr = S_OK;
+  HRESULT hr = E_FAIL;
   com_ptr<ITfCompartmentMgr> pComMgr;
   if (_pThreadMgr->QueryInterface(&pComMgr) == S_OK) {
-    ITfCompartment* pCompartment;
+    com_ptr<ITfCompartment> pCompartment;
     if (pComMgr->GetCompartment(guid, &pCompartment) == S_OK) {
       VARIANT var;
       var.vt = VT_I4;
       var.lVal = value;
       hr = pCompartment->SetValue(_tfClientId, &var);
     }
-    pCompartment->Release();
   }
   return hr;
 }
@@ -266,13 +280,72 @@ HRESULT WeaselTSF::_HandleCompartment(REFGUID guidCompartment) {
     }
   } else if (IsEqualGUID(guidCompartment,
                          GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION)) {
-    BOOL isOpen = _IsKeyboardOpen();
-    if (isOpen) {
-      weasel::ResponseParser parser(NULL, NULL, &_status, NULL,
-                                    &_cand->style());
-      bool ok = m_client.GetResponseData(std::ref(parser));
-      _UpdateLanguageBar(_status);
+    // Our own _UpdateLanguageBar() write-back; ignore the echo.
+    if (_updatingLanguageBar)
+      return S_OK;
+    DWORD convFlags = 0;
+    if (_GetCompartmentDWORD(
+            convFlags, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION) != S_OK)
+      return S_OK;
+    // The compartment value is the request from the external writer. Never
+    // write it back here, or the external change would be reverted.
+    bool desiredAsciiMode = !(convFlags & TF_CONVERSIONMODE_NATIVE);
+    if (desiredAsciiMode != _status.ascii_mode) {
+      _status.ascii_mode = desiredAsciiMode;
+      if (_isToOpenClose && !_IsKeyboardOpen()) {
+        // With ToggleImeOnOpenClose=yes the OPENCLOSE handler does not reopen
+        // the keyboard, so a closed keyboard must be reopened here.
+        _SetKeyboardOpen(true);
+      }
+      if (_pLangBarButton && _pLangBarButton->IsLangBarDisabled())
+        _EnableLanguageBar(true);
+      _HandleLangBarMenuSelect(_status.ascii_mode
+                                   ? ID_WEASELTRAY_ENABLE_ASCII
+                                   : ID_WEASELTRAY_DISABLE_ASCII);
+      if (_pEditSessionContext)
+        m_client.ClearComposition();
+      if (_pLangBarButton)
+        _pLangBarButton->UpdateWeaselStatus(_status);
+      _ScheduleLanguageBarUpdate();
+    } else if (_isToOpenClose && !_IsKeyboardOpen()) {
+      // External CONVERSION writes also serve as a request to reopen a
+      // keyboard that the OPENCLOSE handler left closed (when an
+      // application closes the keyboard before requesting a conversion-mode
+      // change).
+      // Do not touch OPENCLOSE when ToggleImeOnOpenClose is not enabled:
+      // its OPENCLOSE handler toggles ascii_mode and writing it back would
+      // invert the mode that was just requested.
+      _SetKeyboardOpen(true);
+      if (_pLangBarButton && _pLangBarButton->IsLangBarDisabled())
+        _EnableLanguageBar(true);
     }
   }
   return S_OK;
+}
+
+void WeaselTSF::_ScheduleLanguageBarUpdate() {
+  // Writing the conversion compartment from inside a compartment event
+  // callback is unreliable, so refresh the language bar from an edit
+  // session instead. Fall back to the deferred window when no focused
+  // context can accept an edit session.
+  bool scheduled = false;
+  com_ptr<ITfDocumentMgr> pDocMgrFocus;
+  if (_pThreadMgr && SUCCEEDED(_pThreadMgr->GetFocus(&pDocMgrFocus)) &&
+      pDocMgrFocus) {
+    com_ptr<ITfContext> pContext;
+    if (SUCCEEDED(pDocMgrFocus->GetTop(&pContext)) && pContext) {
+      com_ptr<CUpdateLangBarEditSession> pSession;
+      pSession.Attach(new CUpdateLangBarEditSession(this, pContext));
+      HRESULT hr = E_FAIL;
+      if (pSession &&
+          SUCCEEDED(pContext->RequestEditSession(
+              _tfClientId, pSession, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE,
+              &hr)) &&
+          SUCCEEDED(hr)) {
+        scheduled = true;
+      }
+    }
+  }
+  if (!scheduled && _hDeferredMsgWnd)
+    PostMessageW(_hDeferredMsgWnd, WM_WEASEL_DEFERRED_UPDATE, 0, 0);
 }
