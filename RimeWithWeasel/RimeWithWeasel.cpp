@@ -33,6 +33,7 @@ RimeWithWeaselHandler::RimeWithWeaselHandler(UI* ui)
       m_disabled(true),
       m_current_dark_mode(false),
       m_global_ascii_mode(false),
+      m_respect_private_input(true),
       m_show_notifications_time(1200),
       _UpdateUICallback(NULL) {
   LOG(INFO) << "constructing RimeWithWeaselHandler";
@@ -139,6 +140,10 @@ void RimeWithWeaselHandler::Initialize() {
     Bool global_ascii = false;
     if (rime_api->config_get_bool(&config, "global_ascii", &global_ascii))
       m_global_ascii_mode = !!global_ascii;
+    Bool respect_private_input = true;
+    rime_api->config_get_bool(&config, "respect_private_input",
+                              &respect_private_input);
+    m_respect_private_input = !!respect_private_input;
     if (!rime_api->config_get_int(&config, "show_notifications_time",
                                   &m_show_notifications_time))
       m_show_notifications_time = 1200;
@@ -363,6 +368,25 @@ void RimeWithWeaselHandler::FocusOut(DWORD param, WeaselSessionId ipc_id) {
     rime_api->cleanup_stale_sessions();
 }
 
+void RimeWithWeaselHandler::SetInputPrivacy(DWORD privacy,
+                                            WeaselSessionId ipc_id) {
+  if (m_disabled)
+    return;
+  auto it = m_session_status_map.find(ipc_id);
+  if (it == m_session_status_map.end())
+    return;
+  RimeSessionId session_id = it->second.session_id;
+  bool private_mode =
+      (privacy & INPUT_PRIVACY_PASSWORD) ||
+      ((privacy & INPUT_PRIVACY_PRIVATE) && m_respect_private_input);
+  // sent at the start of every composition; skip redundant option updates.
+  if (!!rime_api->get_option(session_id, "private_mode") != private_mode) {
+    DLOG(INFO) << "Set private_mode = " << private_mode
+               << ", ipc_id = " << ipc_id;
+    rime_api->set_option(session_id, "private_mode", Bool(private_mode));
+  }
+}
+
 void RimeWithWeaselHandler::UpdateInputPosition(RECT const& rc,
                                                 WeaselSessionId ipc_id) {
   DLOG(INFO) << "Update input position: (" << rc.left << ", " << rc.top
@@ -392,6 +416,11 @@ void RimeWithWeaselHandler::OnNotify(void* context_object,
   RimeWithWeaselHandler* self =
       reinterpret_cast<RimeWithWeaselHandler*>(context_object);
   if (!self || !message_type || !message_value)
+    return;
+  // private_mode follows the focused input field, not the user; changing it
+  // must not pop up a notification (which would show a stale state label).
+  if (!strcmp(message_type, "option") &&
+      !strcmp(message_value + (message_value[0] == '!'), "private_mode"))
     return;
   std::lock_guard<std::mutex> lock(m_notifier_mutex);
   m_message_type = message_type;

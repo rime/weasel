@@ -45,6 +45,9 @@
     <ClCompile Include="TextEditSink.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="InputScope.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="KeyEvent.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

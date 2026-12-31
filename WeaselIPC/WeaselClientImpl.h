@@ -26,6 +26,7 @@ class ClientImpl {
   void UpdateInputPosition(RECT const& rc);
   void FocusIn();
   void FocusOut();
+  void SetInputPrivacy(DWORD privacy);
   void TrayCommand(UINT menuId);
   bool GetResponseData(ResponseHandler const& handler);
 
