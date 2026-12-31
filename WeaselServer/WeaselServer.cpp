@@ -22,6 +22,42 @@ CAppModule _Module;
 
 namespace {
 
+bool GetProcessUserSid(HANDLE hProc, std::vector<BYTE>& sid_buf) {
+  HANDLE hToken = NULL;
+  if (!::OpenProcessToken(hProc, TOKEN_QUERY, &hToken)) {
+    return false;
+  }
+  DWORD len = 0;
+  ::GetTokenInformation(hToken, TokenUser, NULL, 0, &len);
+  if (len == 0) {
+    ::CloseHandle(hToken);
+    return false;
+  }
+  sid_buf.resize(len);
+  BOOL ok = ::GetTokenInformation(hToken, TokenUser, sid_buf.data(), len, &len);
+  ::CloseHandle(hToken);
+  return ok != FALSE;
+}
+
+bool IsSameProcessUser(DWORD pid, PSID current_user_sid) {
+  if (current_user_sid == nullptr) {
+    return false;
+  }
+  HANDLE hProc = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (hProc == NULL) {
+    return false;
+  }
+  std::vector<BYTE> other_buf;
+  bool same = false;
+  if (GetProcessUserSid(hProc, other_buf)) {
+    PSID other_sid =
+        reinterpret_cast<const TOKEN_USER*>(other_buf.data())->User.Sid;
+    same = (other_sid != nullptr && ::EqualSid(current_user_sid, other_sid));
+  }
+  ::CloseHandle(hProc);
+  return same;
+}
+
 std::vector<DWORD> FindOtherWeaselServersInSession() {
   std::vector<DWORD> pids;
   const DWORD current_pid = ::GetCurrentProcessId();
@@ -29,6 +65,13 @@ std::vector<DWORD> FindOtherWeaselServersInSession() {
   if (!::ProcessIdToSessionId(current_pid, &current_session)) {
     return pids;
   }
+  std::vector<BYTE> cur_sid_buf;
+  if (!GetProcessUserSid(::GetCurrentProcess(), cur_sid_buf)) {
+    return pids;
+  }
+  PSID current_user_sid =
+      reinterpret_cast<const TOKEN_USER*>(cur_sid_buf.data())->User.Sid;
+
   HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
   if (snap == INVALID_HANDLE_VALUE) {
     return pids;
@@ -41,7 +84,8 @@ std::vector<DWORD> FindOtherWeaselServersInSession() {
           _wcsicmp(pe.szExeFile, L"WeaselServer.exe") == 0) {
         DWORD proc_session = 0;
         if (::ProcessIdToSessionId(pe.th32ProcessID, &proc_session) &&
-            proc_session == current_session) {
+            proc_session == current_session &&
+            IsSameProcessUser(pe.th32ProcessID, current_user_sid)) {
           pids.push_back(pe.th32ProcessID);
         }
       }

@@ -2,6 +2,7 @@
 
 #include <WeaselIPCData.h>
 #include <thread>
+#include <vector>
 #include <shellapi.h>
 #include <tlhelp32.h>
 #include "WeaselTSF.h"
@@ -267,10 +268,34 @@ bool WeaselTSF::_EnsureServerConnected() {
   }
 
   const auto count_server_in_session = []() -> int {
+    auto get_user_sid = [](HANDLE hProc, std::vector<BYTE>& buf) -> bool {
+      HANDLE hToken = NULL;
+      if (!::OpenProcessToken(hProc, TOKEN_QUERY, &hToken)) {
+        return false;
+      }
+      DWORD len = 0;
+      ::GetTokenInformation(hToken, TokenUser, NULL, 0, &len);
+      if (len == 0) {
+        ::CloseHandle(hToken);
+        return false;
+      }
+      buf.resize(len);
+      BOOL ok = ::GetTokenInformation(hToken, TokenUser, buf.data(), len, &len);
+      ::CloseHandle(hToken);
+      return ok != FALSE;
+    };
+
     int count = 0;
     DWORD cur_session = 0;
     const bool has_session =
         ::ProcessIdToSessionId(::GetCurrentProcessId(), &cur_session) != 0;
+    std::vector<BYTE> cur_sid_buf;
+    PSID cur_sid = nullptr;
+    if (get_user_sid(::GetCurrentProcess(), cur_sid_buf)) {
+      cur_sid =
+          reinterpret_cast<const TOKEN_USER*>(cur_sid_buf.data())->User.Sid;
+    }
+
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE)
       return 0;
@@ -279,15 +304,34 @@ bool WeaselTSF::_EnsureServerConnected() {
     if (Process32FirstW(snap, &pe)) {
       do {
         if (_wcsicmp(pe.szExeFile, L"WeaselServer.exe") == 0) {
-          if (!has_session) {
-            count++;
-          } else {
+          if (has_session) {
             DWORD proc_session = 0;
-            if (::ProcessIdToSessionId(pe.th32ProcessID, &proc_session) &&
-                proc_session == cur_session) {
-              count++;
+            if (!::ProcessIdToSessionId(pe.th32ProcessID, &proc_session) ||
+                proc_session != cur_session) {
+              continue;
             }
           }
+          if (cur_sid != nullptr) {
+            HANDLE hProc = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,
+                                         FALSE, pe.th32ProcessID);
+            if (hProc == NULL) {
+              continue;
+            }
+            std::vector<BYTE> other_buf;
+            bool same_user = false;
+            if (get_user_sid(hProc, other_buf)) {
+              PSID other_sid =
+                  reinterpret_cast<const TOKEN_USER*>(other_buf.data())
+                      ->User.Sid;
+              same_user =
+                  (other_sid != nullptr && ::EqualSid(cur_sid, other_sid));
+            }
+            ::CloseHandle(hProc);
+            if (!same_user) {
+              continue;
+            }
+          }
+          count++;
         }
       } while (Process32NextW(snap, &pe));
     }
