@@ -163,6 +163,11 @@ if %build_rime% == 1 (
   rem build Win32 librime
   set ARCH=Win32
   call :build_librime_platform Win32 %WEASEL_ROOT%\lib %WEASEL_ROOT%\output\Win32
+  if %build_arm64% == 1 (
+    rem build ARM64 librime
+    set ARCH=ARM64
+    call :build_librime_platform ARM64 %WEASEL_ROOT%\libarm64 %WEASEL_ROOT%\output\ARM64
+  )
   rem clean the modified file
   rem git checkout .
   rem git submodule foreach git checkout .
@@ -182,6 +187,8 @@ if %build_opencc% == 1 call :build_opencc_data
 
 if %build_weasel% == 0 goto end
 
+:configure_weasel
+
 cd /d %WEASEL_ROOT%
 
 set WEASEL_PROJECT_PROPERTIES=BOOST_ROOT^
@@ -193,11 +200,12 @@ set WEASEL_PROJECT_PROPERTIES=BOOST_ROOT^
   FILE_VERSION
 
 cscript.exe render.js weasel.props %WEASEL_PROJECT_PROPERTIES%
-
-del msbuild*.log
+if errorlevel 1 goto error
 
 if defined SDKVER set build_sdk_option=/p:WindowsTargetPlatformVersion=%SDKVER%
 if not defined SDKVER set build_sdk_option=
+
+del msbuild*.log
 
 if %build_arm64% == 1 (
 
@@ -222,11 +230,14 @@ if %build_arm64% == 1 (
   if errorlevel 1 goto error
 )
 
+set nsis_arm64_option=
+if %build_arm64% == 1 set nsis_arm64_option=/DBUILD_ARM64
 if %build_installer% == 1 (
   "%ProgramFiles(x86)%"\NSIS\Bin\makensis.exe ^
   /DWEASEL_VERSION=%WEASEL_VERSION% ^
   /DWEASEL_BUILD=%WEASEL_BUILD% ^
   /DPRODUCT_VERSION=%PRODUCT_VERSION% ^
+  %nsis_arm64_option% ^
   output\install.nsi
   if errorlevel 1 goto error
 )
@@ -359,13 +370,14 @@ rem %3 : target_path of rime.dll, base %WEASEL_ROOT% or abs path
   cd %WEASEL_ROOT%\librime
   call :stash_build %1 push
 
+  if not exist %2 mkdir %2
+  if not exist %3 mkdir %3
   copy /Y %WEASEL_ROOT%\librime\dist_%1\include\rime_*.h %WEASEL_ROOT%\include\
   if errorlevel 1 goto error
   copy /Y %WEASEL_ROOT%\librime\dist_%1\lib\rime.lib %2\
   if errorlevel 1 goto error
   copy /Y %WEASEL_ROOT%\librime\dist_%1\lib\rime.dll %3\
   if errorlevel 1 goto error
-
   exit /b
 rem ---------------------------------------------------------------------------
 

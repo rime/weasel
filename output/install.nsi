@@ -21,6 +21,24 @@ Unicode true
 !define WEASEL_ROOT $INSTDIR\weasel-${WEASEL_VERSION}
 !define REG_UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Weasel"
 
+!macro LockWeaselUpdate
+  ; Match get-rime.ps1. The installer process holds the mutex until it exits.
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Global\Rime.Weasel.Update") p .r0'
+  ${If} $0 != 0
+    System::Call 'kernel32::WaitForSingleObject(p r0, i 0) i .r1'
+    ${If} $1 != 0
+    ${AndIf} $1 != 128 ; WAIT_ABANDONED also grants ownership
+      System::Call 'kernel32::CloseHandle(p r0)'
+      StrCpy $0 0
+    ${EndIf}
+  ${EndIf}
+  ${If} $0 == 0
+    MessageBox MB_OK|MB_ICONSTOP "Could not acquire the Weasel update lock. Close other Weasel updates and try again." /SD IDOK
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+!macroend
+
 ; The name of the installer
 Name "小狼毫 ${WEASEL_VERSION}"
 
@@ -121,6 +139,7 @@ toquit:
     Quit
   ${EndIf}
 
+  !insertmacro LockWeaselUpdate
   ReadRegStr $R0 HKLM "Software\Rime\Weasel" "InstallDir"
   StrCmp $R0 "" 0 skip
   ; The default installation directory
@@ -153,15 +172,37 @@ skip:
   Abort
 
 uninst:
-  ; Backup data directory from previous installation, user files may exist
   ReadRegStr $R1 HKLM SOFTWARE\Rime\Weasel "WeaselRoot"
-  StrCmp $R1 "" call_uninstaller
-  IfFileExists $R1\data\*.* 0 call_uninstaller
+  StrCmp $R1 "" invalid_old_root
+  GetFullPathName $R2 "$R1"
+  StrCmp $R1 $R2 0 invalid_old_root
+  ${GetRoot} "$R1" $R2
+  StrCmp $R2 "" invalid_old_root
+  StrCmp $R1 "$R2" invalid_old_root
+  StrCmp $R1 "$R2\" invalid_old_root
+  StrCmp $R0 '"$R1\uninstall.exe"' 0 invalid_old_root
+  IfFileExists "$R1\uninstall.exe" 0 invalid_old_root
+  ; Backup data directory from previous installation, user files may exist
+  IfFileExists "$R1\data\*.*" 0 call_uninstaller
   CreateDirectory $TEMP\weasel-backup
   CopyFiles $R1\data\*.* $TEMP\weasel-backup
 
 call_uninstaller:
   ExecWait '"$R1\WeaselServer.exe" /quit'
+  ; /quit sends a shutdown request but does not wait for the server to exit.
+  StrCpy $R2 50
+wait_for_old_server:
+  Delete "$R1\WeaselServer.exe"
+  IfFileExists "$R1\WeaselServer.exe" 0 old_server_removed
+  IntOp $R2 $R2 - 1
+  IntCmp $R2 0 old_server_locked
+  Sleep 100
+  Goto wait_for_old_server
+old_server_locked:
+  MessageBox MB_OK|MB_ICONSTOP "Could not remove $R1\WeaselServer.exe." /SD IDOK
+  SetErrorLevel 1
+  Abort
+old_server_removed:
   ; Keep TSF profiles during upgrades so Windows does not add a default IME.
   ; Remove registry keys
   DeleteRegKey HKLM SOFTWARE\Rime
@@ -188,7 +229,11 @@ call_uninstaller:
   ; Prompt reboot
   SetRebootFlag true
   Sleep 800
-
+  Goto done
+invalid_old_root:
+  MessageBox MB_OK|MB_ICONSTOP "Could not verify the previous Weasel installation path." /SD IDOK
+  SetErrorLevel 1
+  Abort
 done:
 FunctionEnd
 
@@ -246,6 +291,24 @@ program_files:
     File /nonfatal "weaselARM64.dll"
     File /nonfatal "weaselARM64X.dll"
   ${EndIf}
+!ifdef BUILD_ARM64
+  ${If} ${IsNativeARM64}
+    File "ARM64\WeaselDeployer.exe"
+    File "ARM64\WeaselServer.exe"
+    File "ARM64\rime.dll"
+    File "ARM64\WinSparkle.dll"
+  ${ElseIf} ${IsNativeAMD64}
+    File "WeaselDeployer.exe"
+    File "WeaselServer.exe"
+    File "rime.dll"
+    File "WinSparkle.dll"
+  ${Else}
+    File "Win32\WeaselDeployer.exe"
+    File "Win32\WeaselServer.exe"
+    File "Win32\rime.dll"
+    File "Win32\WinSparkle.dll"
+  ${EndIf}
+!else
   ; install x64 build for NativeARM64_WINDOWS11 and NativeAMD64_WINDOWS11
   ${If} ${AtLeastWin11} ; Windows 11 and above
     ${If} ${IsNativeARM64}
@@ -278,6 +341,7 @@ program_files:
       File "Win32\WinSparkle.dll"
     ${Endif}
   ${Endif}
+!endif
 
   File "WeaselSetup.exe"
   File "WeaselLanguageProfile.ps1"
@@ -378,6 +442,7 @@ SectionEnd
 
 Section "Uninstall"
 
+  !insertmacro LockWeaselUpdate
   ExecWait '"$INSTDIR\WeaselServer.exe" /quit'
 
   ExecWait '"$INSTDIR\WeaselSetup.exe" /u'
