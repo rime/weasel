@@ -78,10 +78,57 @@ void PostGracefulCloseToServers(const std::vector<DWORD>& pids) {
       reinterpret_cast<LPARAM>(&ctx));
 }
 
-void StopExistingWeaselServers() {
+bool IsServerInitializing() {
+  std::wstring init_mutex_name = L"WeaselServerInitializing-" + getUsername();
+  HANDLE hInit = ::OpenMutexW(SYNCHRONIZE, FALSE, init_mutex_name.c_str());
+  if (hInit != NULL) {
+    ::CloseHandle(hInit);
+    return true;
+  }
+  return false;
+}
+
+void StopExistingWeaselServers(bool auto_start) {
+  std::wstring restart_mutex_name = L"WeaselServerRestart-" + getUsername();
+  HANDLE hRestartLock = ::CreateMutexW(NULL, FALSE, restart_mutex_name.c_str());
+  if (hRestartLock != NULL) {
+    // Serialize concurrent launches so multiple clients cannot fight each
+    // other.
+    DWORD lock_res =
+        ::WaitForSingleObject(hRestartLock, auto_start ? 100 : 5000);
+    if (auto_start && lock_res == WAIT_TIMEOUT) {
+      ::CloseHandle(hRestartLock);
+      return;
+    }
+  }
+
+  auto release_lock = [&]() {
+    if (hRestartLock != NULL) {
+      ::ReleaseMutex(hRestartLock);
+      ::CloseHandle(hRestartLock);
+      hRestartLock = NULL;
+    }
+  };
+
   std::vector<DWORD> pids = FindOtherWeaselServersInSession();
   if (pids.empty()) {
+    release_lock();
     return;
+  }
+
+  // In /auto mode (triggered by WeaselTSF), never disturb a server that is
+  // actively initializing or already accepting IPC connections.
+  if (auto_start) {
+    if (IsServerInitializing()) {
+      release_lock();
+      return;
+    }
+    weasel::Client client;
+    if (client.Connect()) {
+      client.Disconnect();
+      release_lock();
+      return;
+    }
   }
 
   // Phase 1: request graceful shutdown asynchronously so a deadlocked or
@@ -90,7 +137,6 @@ void StopExistingWeaselServers() {
 
   // Phase 2: wait for existing WeaselServer.exe instances in this session to
   // flush LevelDB and exit so the single-instance mutex is cleanly released.
-
   std::vector<HANDLE> handles;
   handles.reserve(pids.size());
   for (DWORD pid : pids) {
@@ -103,16 +149,19 @@ void StopExistingWeaselServers() {
     }
   }
   if (handles.empty()) {
+    release_lock();
     return;
   }
 
-  constexpr DWORD kGracefulExitTimeoutMs = 4000;
+  // Give an actively initializing server extra time to finish writing compiled
+  // schema/prism files cleanly instead of terminating it mid-deployment.
+  const DWORD grace_timeout_ms = IsServerInitializing() ? 15000 : 4000;
   constexpr DWORD kPollSliceMs = 500;
   DWORD waited_ms = 0;
   DWORD wait_res = WAIT_TIMEOUT;
-  while (waited_ms < kGracefulExitTimeoutMs) {
-    DWORD slice = (kGracefulExitTimeoutMs - waited_ms < kPollSliceMs)
-                      ? (kGracefulExitTimeoutMs - waited_ms)
+  while (waited_ms < grace_timeout_ms) {
+    DWORD slice = (grace_timeout_ms - waited_ms < kPollSliceMs)
+                      ? (grace_timeout_ms - waited_ms)
                       : kPollSliceMs;
     wait_res = ::WaitForMultipleObjects(static_cast<DWORD>(handles.size()),
                                         handles.data(), TRUE, slice);
@@ -141,6 +190,7 @@ void StopExistingWeaselServers() {
   for (HANDLE hProc : handles) {
     ::CloseHandle(hProc);
   }
+  release_lock();
 }
 
 }  // namespace
@@ -190,18 +240,26 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
   hRes = _Module.Init(NULL, hInstance);
   ATLASSERT(SUCCEEDED(hRes));
 
-  if (!wcscmp(L"/userdir", lpstrCmdLine)) {
+  std::wstring cmd = lpstrCmdLine ? lpstrCmdLine : L"";
+  while (!cmd.empty() && iswspace(cmd.front())) {
+    cmd.erase(cmd.begin());
+  }
+  while (!cmd.empty() && iswspace(cmd.back())) {
+    cmd.pop_back();
+  }
+
+  if (cmd == L"/userdir") {
     CreateDirectory(WeaselUserDataPath().c_str(), NULL);
     WeaselServerApp::explore(WeaselUserDataPath());
     return 0;
   }
-  if (!wcscmp(L"/weaseldir", lpstrCmdLine)) {
+  if (cmd == L"/weaseldir") {
     WeaselServerApp::explore(WeaselServerApp::install_dir());
     return 0;
   }
-  if (!wcscmp(L"/ascii", lpstrCmdLine) || !wcscmp(L"/nascii", lpstrCmdLine)) {
+  if (cmd == L"/ascii" || cmd == L"/nascii") {
     weasel::Client client;
-    bool ascii = !wcscmp(L"/ascii", lpstrCmdLine);
+    bool ascii = (cmd == L"/ascii");
     if (client.Connect())  // try to connect to running server
     {
       if (ascii)
@@ -212,16 +270,32 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
     return 0;
   }
 
-  // command line option /q stops the running server
-  bool quit = !wcscmp(L"/q", lpstrCmdLine) || !wcscmp(L"/quit", lpstrCmdLine);
+  // command line option /q stops the running server; /auto is used by
+  // WeaselTSF so auto-recovery never kills an initializing or healthy server.
+  bool quit = (cmd == L"/q" || cmd == L"/quit");
+  bool auto_start = (cmd == L"/auto");
+  if (auto_start) {
+    if (IsServerInitializing()) {
+      return 0;
+    }
+    weasel::Client client;
+    if (client.Connect()) {
+      client.Disconnect();
+      return 0;
+    }
+  }
   // Gracefully stop any running instance in this session (and recover from
   // hung/zombie instances after timeout) instead of silently bailing out.
-  StopExistingWeaselServers();
+  StopExistingWeaselServers(auto_start);
   if (quit) {
     return 0;
   }
+  if (auto_start && !FindOtherWeaselServersInSession().empty()) {
+    // Another instance is already running or initializing cleanly.
+    return 0;
+  }
 
-  bool check_updates = !wcscmp(L"/update", lpstrCmdLine);
+  bool check_updates = (cmd == L"/update");
   if (check_updates) {
     WeaselServerApp::check_update();
   }

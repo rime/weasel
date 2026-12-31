@@ -14,8 +14,22 @@ WeaselServerApp::WeaselServerApp()
 WeaselServerApp::~WeaselServerApp() {}
 
 int WeaselServerApp::Run() {
+  // Hold a per-user initializing mutex across the entire startup sequence
+  // (D3D11/UI creation, Rime dictionary check, tray icon registration) until
+  // the IPC named pipe is ready to accept connections.
+  std::wstring init_mutex_name = L"WeaselServerInitializing-" + getUsername();
+  HANDLE hInitMutex = ::CreateMutexW(NULL, TRUE, init_mutex_name.c_str());
+  auto release_init_mutex = [&]() {
+    if (hInitMutex != NULL) {
+      ::ReleaseMutex(hInitMutex);
+      ::CloseHandle(hInitMutex);
+      hInitMutex = NULL;
+    }
+  };
+
   LOG(INFO) << "starting IPC server window";
   if (!m_server.Start()) {
+    release_init_mutex();
     LOG(ERROR) << "failed to start IPC server window";
     return -1;
   }
@@ -34,6 +48,7 @@ int WeaselServerApp::Run() {
   win_sparkle_init();
   LOG(INFO) << "creating candidate UI";
   if (!m_ui.Create(m_server.GetHWnd())) {
+    release_init_mutex();
     LOG(ERROR) << "failed to create candidate UI";
     return -1;
   }
@@ -52,6 +67,7 @@ int WeaselServerApp::Run() {
   m_server.SetTrayRefreshCallback([this]() { tray_icon.ApplyRefresh(); });
   tray_icon.RequestRefresh();
 
+  release_init_mutex();
   LOG(INFO) << "entering IPC message loop";
   int ret = m_server.Run();
   LOG(INFO) << "IPC message loop returned: " << ret;

@@ -238,21 +238,78 @@ void WeaselTSF::_Reconnect() {
 bool WeaselTSF::_EnsureServerConnected() {
   if (m_client.Echo()) {
     _reconnect_retry = 0;
+    _first_ipc_fail_tick = 0;
     return true;
   }
 
   _Reconnect();
   if (m_client.Echo()) {
     _reconnect_retry = 0;
+    _first_ipc_fail_tick = 0;
     return true;
   }
 
   ++_reconnect_retry;
   const ULONGLONG now = GetTickCount64();
-  constexpr ULONGLONG kLaunchCooldownMs = 5000;
-  if (_reconnect_retry >= 2 &&
-      (_last_server_launch_tick == 0 ||
-       (now - _last_server_launch_tick) >= kLaunchCooldownMs)) {
+  if (_first_ipc_fail_tick == 0) {
+    _first_ipc_fail_tick = now;
+  }
+
+  // Never spawn another server while an existing instance is actively
+  // initializing/compiling dictionaries or while WeaselDeployer is running.
+  std::wstring init_mutex_name = L"WeaselServerInitializing-" + getUsername();
+  HANDLE hInit = OpenMutexW(SYNCHRONIZE, FALSE, init_mutex_name.c_str());
+  if (hInit != NULL) {
+    CloseHandle(hInit);
+    _first_ipc_fail_tick = now;
+    _reconnect_retry = 0;
+    return false;
+  }
+
+  const auto count_server_in_session = []() -> int {
+    int count = 0;
+    DWORD cur_session = 0;
+    const bool has_session =
+        ::ProcessIdToSessionId(::GetCurrentProcessId(), &cur_session) != 0;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE)
+      return 0;
+    PROCESSENTRY32W pe = {};
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe)) {
+      do {
+        if (_wcsicmp(pe.szExeFile, L"WeaselServer.exe") == 0) {
+          if (!has_session) {
+            count++;
+          } else {
+            DWORD proc_session = 0;
+            if (::ProcessIdToSessionId(pe.th32ProcessID, &proc_session) &&
+                proc_session == cur_session) {
+              count++;
+            }
+          }
+        }
+      } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return count;
+  };
+
+  const int servers = count_server_in_session();
+  // If no server exists, launch after 2 failed attempts (10s cooldown).
+  // If a server process exists, require >= 15s continuous wall-clock failure
+  // (30s cooldown) so fast typing during startup can never trigger a restart
+  // storm against an initializing server.
+  const bool should_launch_missing =
+      (servers == 0 && _reconnect_retry >= 2 &&
+       (_last_server_launch_tick == 0 ||
+        (now - _last_server_launch_tick) >= 10000));
+  const bool should_recover_hung =
+      (servers > 0 && (now - _first_ipc_fail_tick) >= 15000 &&
+       (_last_server_launch_tick == 0 ||
+        (now - _last_server_launch_tick) >= 30000));
+
+  if (should_launch_missing || should_recover_hung) {
     HANDLE hMutex = CreateMutexW(NULL, TRUE, L"WeaselDeployerExclusiveMutex");
     // Save GetLastError() immediately before any other Win32 / IPC calls.
     const DWORD mutex_err = ::GetLastError();
@@ -263,57 +320,40 @@ bool WeaselTSF::_EnsureServerConnected() {
       CloseHandle(hDeployer);
     }
 
-    const auto count_server_in_session = []() -> int {
-      int count = 0;
-      DWORD cur_session = 0;
-      const bool has_session =
-          ::ProcessIdToSessionId(::GetCurrentProcessId(), &cur_session) != 0;
-      HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-      if (snap == INVALID_HANDLE_VALUE)
-        return 0;
-      PROCESSENTRY32W pe = {};
-      pe.dwSize = sizeof(pe);
-      if (Process32FirstW(snap, &pe)) {
-        do {
-          if (_wcsicmp(pe.szExeFile, L"WeaselServer.exe") == 0) {
-            if (!has_session) {
-              count++;
-            } else {
-              DWORD proc_session = 0;
-              if (::ProcessIdToSessionId(pe.th32ProcessID, &proc_session) &&
-                  proc_session == cur_session) {
-                count++;
-              }
-            }
-          }
-        } while (Process32NextW(snap, &pe));
-      }
-      CloseHandle(snap);
-      return count;
-    };
+    // Cross-process launch debounce (named event has no thread ownership, so
+    // the detached thread can safely close the handle after the 5s window).
+    std::wstring launch_event_name = L"WeaselServerLaunch-" + getUsername();
+    HANDLE hLaunch = CreateEventW(NULL, TRUE, FALSE, launch_event_name.c_str());
+    const bool another_launching =
+        (hLaunch == NULL || ::GetLastError() == ERROR_ALREADY_EXISTS);
 
-    const int servers = count_server_in_session();
-    // Launch immediately if no server is running in this session, or attempt
-    // recovery if a running server has failed 6 consecutive reconnects (hung).
-    if (!deployer_active && (servers == 0 || _reconnect_retry >= 6)) {
+    if (!deployer_active && !another_launching) {
       _last_server_launch_tick = now;
+      _first_ipc_fail_tick = now;
       _reconnect_retry = 0;
       std::wstring dir = _GetRootDir();
       // Never capture `this` or call _Reconnect() on a detached worker thread:
       // PipeChannel's pipe handle is thread-local (TLS) and `this` can be
-      // released while the thread sleeps. The GUI thread will reconnect on the
-      // next keystroke once WeaselServer.exe is up.
-      std::thread th([dir]() {
+      // released while the thread sleeps. Hold hLaunch briefly to debounce
+      // sibling processes, and launch with /auto so a healthy or initializing
+      // server is never disturbed.
+      std::thread th([dir, hLaunch]() {
         std::wstring server_exe = dir + L"\\WeaselServer.exe";
         if (GetFileAttributesW(server_exe.c_str()) != INVALID_FILE_ATTRIBUTES) {
-          ShellExecuteW(NULL, L"open", server_exe.c_str(), NULL, dir.c_str(),
-                        SW_SHOWNORMAL);
+          ShellExecuteW(NULL, L"open", server_exe.c_str(), L"/auto",
+                        dir.c_str(), SW_SHOWNORMAL);
         } else {
           ShellExecuteW(NULL, L"open", (dir + L"\\start_service.bat").c_str(),
                         NULL, dir.c_str(), SW_HIDE);
         }
+        std::this_thread::sleep_for(std::chrono::seconds(5));
+        CloseHandle(hLaunch);
       });
       th.detach();
+      hLaunch = NULL;
+    }
+    if (hLaunch) {
+      CloseHandle(hLaunch);
     }
     if (hMutex) {
       CloseHandle(hMutex);
