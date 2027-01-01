@@ -159,29 +159,68 @@ class CGetTextExtentEditSession : public CEditSession {
 STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
   com_ptr<ITfInsertAtSelection> pInsertAtSelection;
   com_ptr<ITfRange> pRangeComposition;
-  ITfRange* pRange;
-  RECT rc;
-  BOOL fClipped;
-  TF_SELECTION selection;
-  ULONG nSelection;
+  RECT rc = {};
+  RECT horizontal_extent = {};
+  bool has_horizontal_extent = false;
+  TF_SELECTION selection = {};
+  ULONG nSelection = 0;
 
-  if (FAILED(_pContext->QueryInterface(IID_ITfInsertAtSelection,
-                                       (LPVOID*)&pInsertAtSelection)))
-    return E_FAIL;
-  if (FAILED(_pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &selection,
-                                     &nSelection)))
-    return E_FAIL;
+  // Some hosts only return a text extent for a non-empty range. Query the
+  // full composition range first, before collapsing it to a zero-length
+  // range, so those hosts can still report the composition bounds.
+  auto try_extent = [&](ITfRange* range) -> bool {
+    if (range == nullptr)
+      return false;
+    RECT extent = {};
+    BOOL clipped = FALSE;
+    if (_pContextView->GetTextExt(ec, range, &extent, &clipped) != S_OK ||
+        (extent.left == 0 && extent.top == 0))
+      return false;
+    if (extent.top != extent.bottom) {
+      rc = extent;
+      return true;
+    }
+    // Horizontal information only (e.g. Unreal Engine text stores).
+    if (!has_horizontal_extent) {
+      horizontal_extent = extent;
+      has_horizontal_extent = true;
+    }
+    return false;
+  };
 
-  if (_pComposition != nullptr && _pComposition->GetRange(&pRange) == S_OK) {
-    pRange->Collapse(ec, TF_ANCHOR_START);
-  } else {
-    // composition end
-    // note: selection.range is always an empty range
-    pRange = selection.range;
+  bool got_extent = false;
+  if (_pComposition != nullptr &&
+      _pComposition->GetRange(&pRangeComposition) == S_OK &&
+      pRangeComposition != nullptr) {
+    got_extent = try_extent(pRangeComposition);
+    if (!got_extent &&
+        SUCCEEDED(pRangeComposition->Collapse(ec, TF_ANCHOR_START))) {
+      got_extent = try_extent(pRangeComposition);
+    }
   }
 
-  if ((_pContextView->GetTextExt(ec, pRange, &rc, &fClipped)) == S_OK &&
-      (rc.left != 0 || rc.top != 0)) {
+  bool has_insert_at_selection =
+      SUCCEEDED(_pContext->QueryInterface(IID_ITfInsertAtSelection,
+                                          (LPVOID*)&pInsertAtSelection));
+  if (!got_extent && has_insert_at_selection) {
+    com_ptr<ITfRange> pInsertRange;
+    if (SUCCEEDED(pInsertAtSelection->InsertTextAtSelection(
+            ec, TF_IAS_QUERYONLY, nullptr, 0, &pInsertRange))) {
+      got_extent = try_extent(pInsertRange);
+    }
+  }
+
+  if (!got_extent) {
+    if (SUCCEEDED(_pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1,
+                                          &selection, &nSelection))) {
+      if (nSelection > 0 && selection.range != nullptr) {
+        got_extent = try_extent(selection.range);
+        selection.range->Release();
+      }
+    }
+  }
+
+  if (got_extent) {
     // get the foreground window pos and check if rc from GetTextExt is out of
     // window
     if (_enhancedPosition) {
@@ -205,6 +244,66 @@ STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
       }
     }
     _pTextService->_SetCompositionPosition(rc);
+    return S_OK;
+  }
+
+  // Some hosts (e.g. Unreal Engine games) return TF_E_NOLAYOUT for
+  // zero-length ranges and only report horizontal bounds for non-empty
+  // ranges. Combine those bounds with the context view's screen rectangle
+  // (normally the input field) so the candidate window can still be
+  // positioned without waiting for a caret that never arrives.
+  RECT view_rect = {};
+  if (SUCCEEDED(_pContextView->GetScreenExt(&view_rect)) &&
+      view_rect.right > view_rect.left && view_rect.bottom > view_rect.top) {
+    HWND foreground = ::GetForegroundWindow();
+    RECT window_rect = {};
+    if (foreground == nullptr ||
+        !::GetWindowRect(foreground, &window_rect) ||
+        window_rect.right <= window_rect.left ||
+        window_rect.bottom <= window_rect.top) {
+      window_rect.left = ::GetSystemMetrics(SM_XVIRTUALSCREEN);
+      window_rect.top = ::GetSystemMetrics(SM_YVIRTUALSCREEN);
+      window_rect.right =
+          window_rect.left + ::GetSystemMetrics(SM_CXVIRTUALSCREEN);
+      window_rect.bottom =
+          window_rect.top + ::GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    }
+
+    int window_width = window_rect.right - window_rect.left;
+    int window_height = window_rect.bottom - window_rect.top;
+    bool inside_window = view_rect.left >= window_rect.left - 16 &&
+                         view_rect.top >= window_rect.top - 16 &&
+                         view_rect.right <= window_rect.right + 16 &&
+                         view_rect.bottom <= window_rect.bottom + 16;
+    bool whole_window =
+        (view_rect.right - view_rect.left) >= (window_width * 95) / 100 &&
+        (view_rect.bottom - view_rect.top) >= (window_height * 80) / 100;
+    // A compact single-line view rect is useful on the first query, before
+    // the host has produced a non-empty range extent.
+    bool compact_view = (view_rect.bottom - view_rect.top) <= 96 &&
+                        (view_rect.right - view_rect.left) <=
+                            (window_width * 70) / 100;
+    if (inside_window && !whole_window &&
+        (has_horizontal_extent || compact_view)) {
+      LONG x = view_rect.left;
+      if (has_horizontal_extent &&
+          horizontal_extent.left >= view_rect.left - 24 &&
+          horizontal_extent.left <= view_rect.right) {
+        x = horizontal_extent.left;
+      }
+      RECT anchor = {x, view_rect.top,
+                     view_rect.right > x ? view_rect.right : x,
+                     view_rect.bottom};
+      _pTextService->_SetCompositionPosition(anchor);
+      return S_OK;
+    }
+  }
+
+  // Preserve the previous behavior for hosts that returned a horizontal-only
+  // extent and have no usable view rectangle.
+  if (has_horizontal_extent &&
+      (horizontal_extent.left != 0 || horizontal_extent.top != 0)) {
+    _pTextService->_SetCompositionPosition(horizontal_extent);
   }
   return S_OK;
 }
