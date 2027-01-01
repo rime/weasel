@@ -133,7 +133,7 @@ update_bat() {
 update_xml() {
   # update release notes link
   replace_str "$1" "\(<sparkle:releaseNotesLink>\)[^<]*\(</sparkle:releaseNotesLink>\)" \
-    "\1http://rime.github.io/release/weasel/\2"
+    "\1https://rime.github.io/release/weasel/\2"
   # update version tag
   replace_str "$1" "[0-9]\+\.[0-9]\+\.[0-9]\+" "$tag"
   # update pubDate

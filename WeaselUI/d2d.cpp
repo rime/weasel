@@ -92,7 +92,11 @@ HRESULT DeviceResources::EnsureInitialized() {
       reinterpret_cast<void**>(dxFactory.ReleaseAndGetAddressOf()));
   if (FAILED(hr))
     return hr;
+#ifdef _DEBUG
   D2D1_FACTORY_OPTIONS const options = {D2D1_DEBUG_LEVEL_INFORMATION};
+#else
+  D2D1_FACTORY_OPTIONS const options = {D2D1_DEBUG_LEVEL_NONE};
+#endif
   hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, options,
                          d2Factory.ReleaseAndGetAddressOf());
   if (FAILED(hr))
@@ -995,14 +999,16 @@ D2D::CreateRoundedRectanglePath(const RECT& rc,
 
 HRESULT D2D::FillGeometry(const CRect& rect,
                           uint32_t color,
-                          uint32_t radius,
+                          float radius,
                           IsToRoundStruct roundInfo,
                           bool to_blur) {
   if (!dc || !d2Factory)
     return E_POINTER;
   if (((color >> 24) & 0xFF) == 0)
     return S_OK;
-  if (!to_blur && radius == 0) {
+  if (radius < 0.0f)
+    radius = 0.0f;
+  if (!to_blur && radius == 0.0f) {
     // draw simple rectangle without path/blur
     D2D1_RECT_F rf{(float)rect.left, (float)rect.top, (float)rect.right,
                    (float)rect.bottom};
