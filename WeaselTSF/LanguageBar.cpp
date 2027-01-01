@@ -200,7 +200,7 @@ STDMETHODIMP CLangBarItemButton::GetIcon(HICON* phIcon) {
     if (_style.current_ascii_icon.empty())
       *phIcon = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(IDI_EN), IMAGE_ICON,
                                   GetSystemMetrics(SM_CXSMICON),
-                                  GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+                                  GetSystemMetrics(SM_CYSMICON), 0);
     else
       *phIcon =
           (HICON)LoadImageW(NULL, _style.current_ascii_icon.c_str(), IMAGE_ICON,
@@ -210,7 +210,7 @@ STDMETHODIMP CLangBarItemButton::GetIcon(HICON* phIcon) {
     if (_style.current_zhung_icon.empty())
       *phIcon = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(IDI_ZH), IMAGE_ICON,
                                   GetSystemMetrics(SM_CXSMICON),
-                                  GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+                                  GetSystemMetrics(SM_CYSMICON), 0);
     else
       *phIcon =
           (HICON)LoadImageW(NULL, _style.current_zhung_icon.c_str(), IMAGE_ICON,
