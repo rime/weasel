@@ -257,7 +257,11 @@ void D2D::InitDirect2D() {
   description.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
 
   RECT rect = {};
-  GetClientRect(m_hWnd, &rect);
+  {
+    ThreadDpiAwarenessScope dpi_scope;
+    if (!m_hWnd || !GetClientRect(m_hWnd, &rect))
+      return;
+  }
   if (rect.right - rect.left <= 0 || rect.bottom - rect.top <= 0) {
     return;
   }
@@ -579,6 +583,7 @@ void D2D::InitDpiInfo() {
   const auto oldDpiScaleFontPoint = m_dpiScaleFontPoint;
   const auto oldDpiScaleLayout = m_dpiScaleLayout;
   if (m_hWnd) {
+    ThreadDpiAwarenessScope dpi_scope;
     const UINT dpi = GetDpiForWindowCompat(m_hWnd);
     if (dpi > 0) {
       m_dpiX = static_cast<float>(dpi);
@@ -586,11 +591,13 @@ void D2D::InitDpiInfo() {
     } else if (IsWindows8Point1OrGreater()) {
       HMONITOR const mon = MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTONEAREST);
       UINT x = 0, y = 0;
-      HR(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &x, &y));
-      m_dpiX = static_cast<float>(x);
-      m_dpiY = static_cast<float>(y);
-      if (m_dpiY == 0)
+      if (mon && SUCCEEDED(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &x, &y)) &&
+          x > 0 && y > 0) {
+        m_dpiX = static_cast<float>(x);
+        m_dpiY = static_cast<float>(y);
+      } else {
         m_dpiX = m_dpiY = 96.0f;
+      }
     } else {
       m_dpiY = m_dpiX = 96.0f;
     }

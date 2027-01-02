@@ -11,12 +11,15 @@ void weasel::FullScreenLayout::DoLayout() {
   }
 
   CRect workArea;
-  HMONITOR hMonitor = MonitorFromRect(&mr_inputPos, MONITOR_DEFAULTTONEAREST);
-  if (hMonitor) {
-    MONITORINFO info;
-    info.cbSize = sizeof(MONITORINFO);
-    if (GetMonitorInfo(hMonitor, &info)) {
-      workArea = info.rcWork;
+  {
+    ThreadDpiAwarenessScope dpi_scope;
+    HMONITOR hMonitor = MonitorFromRect(&mr_inputPos, MONITOR_DEFAULTTONEAREST);
+    if (hMonitor) {
+      MONITORINFO info;
+      info.cbSize = sizeof(MONITORINFO);
+      if (GetMonitorInfo(hMonitor, &info)) {
+        workArea = info.rcWork;
+      }
     }
   }
 

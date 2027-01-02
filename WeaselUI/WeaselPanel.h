@@ -44,7 +44,9 @@ class WeaselPanel {
   bool _DrawPreedit(const Text& text, bool isPreedit);
   bool _DrawCandidates();
   bool _ResizeWindow();
-  void _Reposition(bool adj = false);
+  void _PrimeTargetMonitorPosition(const RECT& rc);
+  bool _RefreshOnMonitorChange();
+  void _Reposition();
   void _TextOut(CRect& rc,
                 const wstring& text,
                 size_t cch,
@@ -81,6 +83,7 @@ class WeaselPanel {
   void _ClearTimers();
 
   RECT m_inputPos{0, 0, 0, 0};
+  bool m_hasInputPos = false;
   CPoint m_lastCursorPos = {-1, -1};
 
   Context& m_ctx;
