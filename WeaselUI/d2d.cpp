@@ -17,10 +17,8 @@ thread_local D2D* deferredD2D = nullptr;
 UINT GetDpiForWindowCompat(HWND hwnd) {
   if (!hwnd)
     return 0;
-  using GetDpiForWindowFunc = UINT(WINAPI*)(HWND);
-  static auto const pGetDpiForWindow = reinterpret_cast<GetDpiForWindowFunc>(
-      GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
-  return pGetDpiForWindow ? pGetDpiForWindow(hwnd) : 0;
+  const auto& api = GetUser32DpiApi();
+  return api.get_dpi_for_window ? api.get_dpi_for_window(hwnd) : 0;
 }
 }  // namespace
 

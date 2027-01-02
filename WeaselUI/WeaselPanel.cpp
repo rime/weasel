@@ -23,32 +23,6 @@ using namespace weasel;
 namespace {
 constexpr UINT WM_WEASEL_REFRESH = WM_APP + 1;
 
-class ThreadDpiAwarenessScope {
- public:
-  ThreadDpiAwarenessScope() {
-    using SetThreadDpiAwarenessContextFunc =
-        DPI_AWARENESS_CONTEXT(WINAPI*)(DPI_AWARENESS_CONTEXT);
-    const auto pSetThreadDpiAwarenessContext =
-        reinterpret_cast<SetThreadDpiAwarenessContextFunc>(GetProcAddress(
-            GetModuleHandleW(L"user32.dll"), "SetThreadDpiAwarenessContext"));
-    if (pSetThreadDpiAwarenessContext) {
-      old_context_ = pSetThreadDpiAwarenessContext(
-          DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-      setter_ = pSetThreadDpiAwarenessContext;
-    }
-  }
-
-  ~ThreadDpiAwarenessScope() {
-    if (setter_) {
-      setter_(old_context_);
-    }
-  }
-
- private:
-  DPI_AWARENESS_CONTEXT old_context_ = nullptr;
-  DPI_AWARENESS_CONTEXT(WINAPI* setter_)(DPI_AWARENESS_CONTEXT) = nullptr;
-};
-
 wstring FormatCandidateLabel(const wstring& label, const wchar_t* format) {
   wchar_t buffer[128];
   swprintf_s<128>(buffer, format, label.c_str());
