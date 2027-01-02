@@ -3,6 +3,196 @@
 #include "EditSession.h"
 #include "ResponseParser.h"
 #include "CandidateList.h"
+#include <cmath>
+
+namespace {
+
+constexpr DWORD kDwmwaExtendedFrameBounds = 9;
+
+using DwmGetWindowAttributeFunc = HRESULT(WINAPI*)(HWND, DWORD, PVOID, DWORD);
+
+bool GetExtendedFrameBounds(HWND hwnd, RECT* out_rect) {
+  if (!hwnd || !out_rect)
+    return false;
+  HMODULE dwmapi = ::GetModuleHandleW(L"dwmapi.dll");
+  if (!dwmapi)
+    return false;
+  const auto pDwmGetWindowAttribute =
+      reinterpret_cast<DwmGetWindowAttributeFunc>(
+          ::GetProcAddress(dwmapi, "DwmGetWindowAttribute"));
+  if (!pDwmGetWindowAttribute)
+    return false;
+  return SUCCEEDED(pDwmGetWindowAttribute(hwnd, kDwmwaExtendedFrameBounds,
+                                          out_rect, sizeof(*out_rect)));
+}
+
+BOOL CALLBACK CountIntersectingMonitorsProc(HMONITOR,
+                                            HDC,
+                                            LPRECT,
+                                            LPARAM lParam) {
+  auto* count = reinterpret_cast<int*>(lParam);
+  ++(*count);
+  return TRUE;
+}
+
+bool IsWindowOnSingleMonitor(HWND root_hwnd, const RECT& physical_bounds) {
+  if (root_hwnd && ::IsZoomed(root_hwnd))
+    return true;
+  RECT visible_bounds = physical_bounds;
+  RECT extended_bounds{};
+  if (GetExtendedFrameBounds(root_hwnd, &extended_bounds) &&
+      extended_bounds.right > extended_bounds.left &&
+      extended_bounds.bottom > extended_bounds.top) {
+    visible_bounds = extended_bounds;
+  }
+  if (visible_bounds.right <= visible_bounds.left ||
+      visible_bounds.bottom <= visible_bounds.top) {
+    return false;
+  }
+  int monitor_count = 0;
+  if (!::EnumDisplayMonitors(nullptr, &visible_bounds,
+                             CountIntersectingMonitorsProc,
+                             reinterpret_cast<LPARAM>(&monitor_count))) {
+    return false;
+  }
+  return monitor_count == 1;
+}
+
+bool IsRectInsideBounds(const RECT& rc, const RECT& bounds) {
+  return rc.left >= bounds.left && rc.right <= bounds.right &&
+         rc.top >= bounds.top && rc.bottom <= bounds.bottom;
+}
+
+LONG ScaleCoordinateBetweenBounds(LONG value,
+                                  LONG src_origin,
+                                  LONG src_extent,
+                                  LONG dst_origin,
+                                  LONG dst_extent) {
+  if (src_extent <= 0 || dst_extent <= 0)
+    return value;
+  const double offset =
+      static_cast<double>(value) - static_cast<double>(src_origin);
+  const double scaled = static_cast<double>(dst_origin) +
+                        (offset * static_cast<double>(dst_extent)) /
+                            static_cast<double>(src_extent);
+  return static_cast<LONG>(std::llround(scaled));
+}
+
+RECT ScaleRectBetweenBounds(const RECT& rc,
+                            const RECT& src_bounds,
+                            const RECT& dst_bounds) {
+  const LONG src_w = src_bounds.right - src_bounds.left;
+  const LONG src_h = src_bounds.bottom - src_bounds.top;
+  const LONG dst_w = dst_bounds.right - dst_bounds.left;
+  const LONG dst_h = dst_bounds.bottom - dst_bounds.top;
+  if (src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0)
+    return rc;
+  RECT out{};
+  out.left = ScaleCoordinateBetweenBounds(rc.left, src_bounds.left, src_w,
+                                          dst_bounds.left, dst_w);
+  out.top = ScaleCoordinateBetweenBounds(rc.top, src_bounds.top, src_h,
+                                         dst_bounds.top, dst_h);
+  out.right = ScaleCoordinateBetweenBounds(rc.right, src_bounds.left, src_w,
+                                           dst_bounds.left, dst_w);
+  out.bottom = ScaleCoordinateBetweenBounds(rc.bottom, src_bounds.top, src_h,
+                                            dst_bounds.top, dst_h);
+  if (out.right < out.left)
+    out.right = out.left;
+  if (out.bottom < out.top)
+    out.bottom = out.top;
+  if (rc.bottom > rc.top && out.bottom == out.top)
+    out.bottom = out.top + 1;
+  return out;
+}
+
+bool ConvertRectViaLogicalToPhysical(HWND root_hwnd,
+                                     const RECT& rc,
+                                     RECT* out_rect) {
+  if (!root_hwnd || !out_rect)
+    return false;
+  const auto& api = weasel::GetUser32DpiApi();
+  if (!api.logical_to_physical_point_for_per_monitor_dpi)
+    return false;
+  POINT lt{rc.left, rc.top};
+  POINT rb{rc.right, rc.bottom};
+  if (!api.logical_to_physical_point_for_per_monitor_dpi(root_hwnd, &lt) ||
+      !api.logical_to_physical_point_for_per_monitor_dpi(root_hwnd, &rb)) {
+    return false;
+  }
+  if (rb.x < lt.x)
+    rb.x = lt.x;
+  if (rb.y < lt.y)
+    rb.y = lt.y;
+  if (rc.bottom > rc.top && rb.y == lt.y)
+    rb.y = lt.y + 1;
+  *out_rect = {lt.x, lt.y, rb.x, rb.y};
+  return true;
+}
+
+RECT ConvertRectToPhysicalScreen(ITfContextView* context_view, const RECT& rc) {
+  const auto& api = weasel::GetUser32DpiApi();
+  if (!api.set_thread_dpi_awareness_context ||
+      !api.get_thread_dpi_awareness_context ||
+      !api.get_awareness_from_dpi_awareness_context) {
+    return rc;
+  }
+  if (weasel::IsCurrentThreadPerMonitorDpiAware())
+    return rc;
+
+  HWND view_hwnd = nullptr;
+  if (context_view)
+    context_view->GetWnd(&view_hwnd);
+  if (!view_hwnd)
+    view_hwnd = ::GetFocus();
+  if (!view_hwnd)
+    view_hwnd = ::GetForegroundWindow();
+  if (!view_hwnd || !::IsWindow(view_hwnd))
+    return rc;
+
+  HWND root_hwnd = ::GetAncestor(view_hwnd, GA_ROOT);
+  if (!root_hwnd || !::IsWindow(root_hwnd))
+    root_hwnd = view_hwnd;
+  if (::IsIconic(root_hwnd))
+    return rc;
+
+  RECT logical_bounds{};
+  const bool has_logical_bounds =
+      ::GetWindowRect(root_hwnd, &logical_bounds) != FALSE &&
+      logical_bounds.right > logical_bounds.left &&
+      logical_bounds.bottom > logical_bounds.top;
+
+  RECT physical_bounds{};
+  bool has_physical_bounds = false;
+  bool on_single_monitor = false;
+  {
+    weasel::ThreadDpiAwarenessScope dpi_scope;
+    if (dpi_scope.active() &&
+        ::GetWindowRect(root_hwnd, &physical_bounds) != FALSE &&
+        physical_bounds.right > physical_bounds.left &&
+        physical_bounds.bottom > physical_bounds.top) {
+      has_physical_bounds = true;
+      on_single_monitor = IsWindowOnSingleMonitor(root_hwnd, physical_bounds);
+    }
+  }
+
+  if (has_logical_bounds && has_physical_bounds && on_single_monitor &&
+      IsRectInsideBounds(rc, logical_bounds)) {
+    if (::EqualRect(&logical_bounds, &physical_bounds))
+      return rc;
+    return ScaleRectBetweenBounds(rc, logical_bounds, physical_bounds);
+  }
+
+  RECT converted{};
+  if (ConvertRectViaLogicalToPhysical(root_hwnd, rc, &converted))
+    return converted;
+
+  if (has_logical_bounds && has_physical_bounds)
+    return ScaleRectBetweenBounds(rc, logical_bounds, physical_bounds);
+
+  return rc;
+}
+
+}  // namespace
 
 /* Start Composition */
 class CStartCompositionEditSession : public CEditSession {
@@ -185,25 +375,26 @@ STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
     // get the foreground window pos and check if rc from GetTextExt is out of
     // window
     if (_enhancedPosition) {
-      HWND hwnd;
-      RECT rcForegroundWindow;
-      hwnd = GetForegroundWindow();
-      ::GetWindowRect(hwnd, &rcForegroundWindow);
-
-      if (rc.left < rcForegroundWindow.left ||
-          rc.left > rcForegroundWindow.right ||
-          rc.top < rcForegroundWindow.top ||
-          rc.top > rcForegroundWindow.bottom) {
-        POINT pt;
-        bool hasCaret = ::GetCaretPos(&pt);
-        int offsetx = rcForegroundWindow.left - rc.left + (hasCaret ? pt.x : 0);
-        int offsety = rcForegroundWindow.top - rc.top + (hasCaret ? pt.y : 0);
-        rc.left += offsetx;
-        rc.right += offsetx;
-        rc.top += offsety;
-        rc.bottom += offsety;
+      HWND hwnd = GetForegroundWindow();
+      RECT rcForegroundWindow{};
+      if (hwnd && ::GetWindowRect(hwnd, &rcForegroundWindow)) {
+        if (rc.left < rcForegroundWindow.left ||
+            rc.left > rcForegroundWindow.right ||
+            rc.top < rcForegroundWindow.top ||
+            rc.top > rcForegroundWindow.bottom) {
+          POINT pt{};
+          bool hasCaret = ::GetCaretPos(&pt);
+          int offsetx =
+              rcForegroundWindow.left - rc.left + (hasCaret ? pt.x : 0);
+          int offsety = rcForegroundWindow.top - rc.top + (hasCaret ? pt.y : 0);
+          rc.left += offsetx;
+          rc.right += offsetx;
+          rc.top += offsety;
+          rc.bottom += offsety;
+        }
       }
     }
+    rc = ConvertRectToPhysicalScreen(_pContextView, rc);
     _pTextService->_SetCompositionPosition(rc);
   }
   return S_OK;

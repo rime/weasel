@@ -3,6 +3,9 @@
 #include <filesystem>
 #include <string>
 #include <sstream>
+#ifndef _WINDOWS_
+#include <windows.h>
+#endif
 #include <wrl/client.h>
 using namespace Microsoft::WRL;
 
@@ -367,3 +370,110 @@ inline void HR_Impl(HRESULT const result, const char* file, int line) {
     throw ComException(result);
   }
 }
+
+namespace weasel {
+
+using DpiAwarenessContext = void*;
+constexpr int kDpiAwarenessPerMonitorAware = 2;
+
+inline DpiAwarenessContext PerMonitorAwareContext() {
+  return reinterpret_cast<DpiAwarenessContext>(static_cast<INT_PTR>(-3));
+}
+
+inline DpiAwarenessContext PerMonitorAwareV2Context() {
+  return reinterpret_cast<DpiAwarenessContext>(static_cast<INT_PTR>(-4));
+}
+
+struct User32DpiApi {
+  using SetThreadDpiAwarenessContextFunc =
+      DpiAwarenessContext(WINAPI*)(DpiAwarenessContext);
+  using GetThreadDpiAwarenessContextFunc = DpiAwarenessContext(WINAPI*)();
+  using GetAwarenessFromDpiAwarenessContextFunc =
+      int(WINAPI*)(DpiAwarenessContext);
+  using GetDpiForWindowFunc = UINT(WINAPI*)(HWND);
+  using LogicalToPhysicalPointForPerMonitorDpiFunc = BOOL(WINAPI*)(HWND,
+                                                                   LPPOINT);
+
+  SetThreadDpiAwarenessContextFunc set_thread_dpi_awareness_context;
+  GetThreadDpiAwarenessContextFunc get_thread_dpi_awareness_context;
+  GetAwarenessFromDpiAwarenessContextFunc
+      get_awareness_from_dpi_awareness_context;
+  GetDpiForWindowFunc get_dpi_for_window;
+  LogicalToPhysicalPointForPerMonitorDpiFunc
+      logical_to_physical_point_for_per_monitor_dpi;
+};
+
+inline BOOL WINAPI InitUser32DpiApi(PINIT_ONCE, PVOID param, PVOID*) {
+  using Api = User32DpiApi;
+  auto* api = static_cast<Api*>(param);
+  HMODULE user32 = GetModuleHandleW(L"user32.dll");
+  if (!user32)
+    return FALSE;
+  api->set_thread_dpi_awareness_context =
+      reinterpret_cast<Api::SetThreadDpiAwarenessContextFunc>(
+          GetProcAddress(user32, "SetThreadDpiAwarenessContext"));
+  api->get_thread_dpi_awareness_context =
+      reinterpret_cast<Api::GetThreadDpiAwarenessContextFunc>(
+          GetProcAddress(user32, "GetThreadDpiAwarenessContext"));
+  api->get_awareness_from_dpi_awareness_context =
+      reinterpret_cast<Api::GetAwarenessFromDpiAwarenessContextFunc>(
+          GetProcAddress(user32, "GetAwarenessFromDpiAwarenessContext"));
+  api->get_dpi_for_window = reinterpret_cast<Api::GetDpiForWindowFunc>(
+      GetProcAddress(user32, "GetDpiForWindow"));
+  api->logical_to_physical_point_for_per_monitor_dpi =
+      reinterpret_cast<Api::LogicalToPhysicalPointForPerMonitorDpiFunc>(
+          GetProcAddress(user32, "LogicalToPhysicalPointForPerMonitorDPI"));
+  return TRUE;
+}
+
+inline const User32DpiApi& GetUser32DpiApi() {
+  static INIT_ONCE init_once = INIT_ONCE_STATIC_INIT;
+  static User32DpiApi api = {};
+  InitOnceExecuteOnce(&init_once, InitUser32DpiApi, &api, nullptr);
+  return api;
+}
+
+class ThreadDpiAwarenessScope {
+ public:
+  ThreadDpiAwarenessScope() {
+    const auto& api = GetUser32DpiApi();
+    if (!api.set_thread_dpi_awareness_context)
+      return;
+    old_context_ =
+        api.set_thread_dpi_awareness_context(PerMonitorAwareV2Context());
+    if (!old_context_) {
+      old_context_ =
+          api.set_thread_dpi_awareness_context(PerMonitorAwareContext());
+    }
+    if (old_context_)
+      setter_ = api.set_thread_dpi_awareness_context;
+  }
+
+  ~ThreadDpiAwarenessScope() {
+    if (setter_ && old_context_) {
+      setter_(old_context_);
+    }
+  }
+
+  ThreadDpiAwarenessScope(const ThreadDpiAwarenessScope&) = delete;
+  ThreadDpiAwarenessScope& operator=(const ThreadDpiAwarenessScope&) = delete;
+
+  bool active() const { return setter_ != nullptr; }
+
+ private:
+  DpiAwarenessContext old_context_ = nullptr;
+  User32DpiApi::SetThreadDpiAwarenessContextFunc setter_ = nullptr;
+};
+
+inline bool IsCurrentThreadPerMonitorDpiAware() {
+  const auto& api = GetUser32DpiApi();
+  if (!api.get_thread_dpi_awareness_context ||
+      !api.get_awareness_from_dpi_awareness_context) {
+    return false;
+  }
+  const int awareness = api.get_awareness_from_dpi_awareness_context(
+      api.get_thread_dpi_awareness_context());
+  return awareness == kDpiAwarenessPerMonitorAware;
+}
+
+}  // namespace weasel
